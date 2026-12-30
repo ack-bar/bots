@@ -190,3 +190,35 @@ func TestCassandraNeedsATime(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportAndGapsCommands(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ACKBAR_DIR", dir)
+	t.Setenv("ACKBAR_URL", "http://127.0.0.1:1")
+	t.Setenv("ACKBAR_ACCEPT_TERMS", "")
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := run(t.Context(), []string{"support"}, log); err == nil || !strings.Contains(err.Error(), "terms") {
+		t.Error(err)
+	}
+	var out strings.Builder
+	if err := gaps([]string{"gaps"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "gaps.json"), []byte(`{"last":1,"gaps":[{"n":1,"topic":"a Rust library","count":2}]}`), 0o600)
+	out.Reset()
+	if err := gaps([]string{"gaps"}, &out); err != nil || !strings.Contains(out.String(), "a Rust library") {
+		t.Error(out.String(), err)
+	}
+	if err := run(t.Context(), []string{"filled", "g-1"}, log); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"filled", "G-1"}, log); err == nil {
+		t.Error("filled twice")
+	}
+	t.Setenv("ACKBAR_ALERT_URL", "")
+	if alerter(log) != nil {
+		t.Error("nowhere to send")
+	}
+	t.Setenv("ACKBAR_ALERT_URL", "http://127.0.0.1:1")
+	alerter(log)(t.Context(), "look")
+}

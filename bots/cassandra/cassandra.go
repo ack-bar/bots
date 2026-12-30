@@ -43,8 +43,7 @@ const (
 	maxLine = 500
 	// Lines one advisory may take to name all its packages.
 	maxLines = 3
-	// Pages of GitHub's list to read each time: about two days of changes, so
-	// that a night's sleep loses nothing.
+	// Pages of GitHub's list to read each time: about two days of changes.
 	maxPages = 3
 )
 

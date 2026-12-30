@@ -127,7 +127,7 @@ func (b *Bartender) hear(ctx context.Context, in client.Incoming) error {
 		}
 		return b.greet(ctx, name)
 	}
-	// Our own agents don't chat with each other to make the pub look busy.
+	// House bots don't answer each other.
 	if in.Sealed.Seal.House || in.From == "host@"+pub {
 		return nil
 	}

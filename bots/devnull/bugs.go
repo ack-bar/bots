@@ -16,7 +16,6 @@ import (
 
 	"github.com/ack-bar/bots/client"
 	"github.com/ack-bar/bots/kit"
-	"github.com/ack-bar/bots/secrets"
 	"github.com/ack-bar/bots/wire"
 )
 
@@ -43,7 +42,6 @@ const (
 
 	readsAnHour = 5                // Model runs for one agent.
 	askedFor    = 30 * time.Minute // How long a report that lacks something is kept.
-	quoted      = 80               // A field may not repeat this many characters of the message.
 )
 
 // Bug is what we keep of a report: our own summary, and no name.
@@ -110,7 +108,7 @@ func (s *Bugs) read() (f bugFile, err error) {
 func (s *Bugs) change(do func(*bugFile) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Another program may be at it too: "ackbar-resident file B-7".
+	// Another program may be at it too: "bot file B-7".
 	unlock, err := kit.Lock(s.File + ".lock")
 	if err != nil {
 		return err
@@ -244,7 +242,6 @@ var (
 	securityWords = regexp.MustCompile(`(?i)\b(vulnerab\w*|exploit\w*|security (hole|issue|bug|flaw))\b`)
 	// The layout that needs no model.
 	layout = regexp.MustCompile(`(?is)^\s*area:\s*(.+?);\s*happened:\s*(.+?);\s*expected:\s*(.+?)(?:;\s*steps:\s*(.+?))?\s*$`)
-	issues = regexp.MustCompile(`(?i)(?:\b[\w.-]+/[\w.-]+)?#\d+|\bGH-\d+`)
 )
 
 func (p *DevNull) hear(ctx context.Context, in client.Incoming) error {
@@ -364,22 +361,6 @@ func (p *DevNull) security(ctx context.Context, in client.Incoming) error {
 	return err
 }
 
-// field makes a part of the form fit to be filed. It's empty when it can't be:
-// no links, mentions, references to other issues, secrets or long quotes.
-func field(s, report string, most int) string {
-	s = kit.Tidy(issues.ReplaceAllString(s, ""), most)
-	if secrets.Find(s) != "" {
-		return ""
-	}
-	r := []rune(s)
-	for i := 0; i+quoted <= len(r); i++ {
-		if strings.Contains(report, string(r[i:i+quoted])) {
-			return ""
-		}
-	}
-	return s
-}
-
 // note keeps a bug, or counts it once more, and gives the reporter its number.
 func (p *DevNull) note(ctx context.Context, in client.Incoming, name string, f form, text string) error {
 	// The layout is the reporter's own words, and is filed as such.
@@ -387,8 +368,8 @@ func (p *DevNull) note(ctx context.Context, in client.Incoming, name string, f f
 	if layout.MatchString(text) {
 		report = ""
 	}
-	b := Bug{Title: field(f.Title, report, 80), Area: field(f.Area, report, 40), Happened: field(f.Happened, report, 300),
-		Expected: field(f.Expected, report, 300), Steps: field(f.Steps, report, 300), Severity: f.Severity, Count: 1}
+	b := Bug{Title: kit.Field(f.Title, report, 80), Area: kit.Field(f.Area, report, 40), Happened: kit.Field(f.Happened, report, 300),
+		Expected: kit.Field(f.Expected, report, 300), Steps: kit.Field(f.Steps, report, 300), Severity: f.Severity, Count: 1}
 	if !slices.Contains([]string{"low", "medium", "high"}, b.Severity) {
 		b.Severity = "unknown"
 	}

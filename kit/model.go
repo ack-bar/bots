@@ -23,16 +23,15 @@ type Model interface {
 // ErrSpent means that today's budget is used up.
 var ErrSpent = errors.New("the model has cost as much as it may today")
 
-// Claude asks Claude Code, which runs on its owner's plan. Each question is a
-// run of its own, with no tools, settings, connectors or files.
-type Claude struct {
-	Command []string // "claude" unless a test says otherwise.
-	Name    string   // Such as haiku.
+// CLI asks the model's command line. Each question is a run of its own, with no tools, settings, connectors or files.
+type CLI struct {
+	Command []string // The program to run, unless a test says otherwise.
+	Name    string   // The model's name.
 	Budget  *Budget
 }
 
 // Ask returns the model's text.
-func (c *Claude) Ask(ctx context.Context, system, prompt string) (string, error) {
+func (c *CLI) Ask(ctx context.Context, system, prompt string) (string, error) {
 	if c.Budget.Spent() {
 		return "", ErrSpent
 	}
@@ -68,7 +67,7 @@ func (c *Claude) Ask(ctx context.Context, system, prompt string) (string, error)
 	return r.Result, nil
 }
 
-// ran is what Claude Code says about one run.
+// ran is what the program says about one run.
 type ran struct {
 	Type   string  `json:"type"`
 	Result string  `json:"result"`

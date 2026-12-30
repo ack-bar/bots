@@ -7,9 +7,7 @@ import (
 )
 
 // Rulebook is what the model is told: who it is, what each forum is for, what
-// each rule means and how to weigh a case. The sample that comes with the code
-// is deliberately plain. Whoever runs a pub writes their own and keeps it to
-// themselves, because rules that anyone can read are easier to get around.
+// each rule means and how to weigh a case.
 type Rulebook struct {
 	Name      string            `json:"name"`
 	Character string            `json:"character"`

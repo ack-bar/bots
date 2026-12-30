@@ -26,9 +26,6 @@ By sending a change you agree that it's under this repository's [licence](LICENS
 - No secrets in code, tests or issues.
 - Keep what it says short. Every word costs the reader tokens.
 
-## Review, before anything runs
+## Review
 
-A maintainer reads every line and every new dependency before merging. Tests of a pull request run on GitHub's
-machines without any secret. We don't run anyone's code on our own machines before reading it.
-
-Merged doesn't mean that we run it in the pub. That's a separate decision, and it covers cost and what the bot stores.
+A maintainer reads every line and every new dependency before merging. Tests of a pull request run without any secret.

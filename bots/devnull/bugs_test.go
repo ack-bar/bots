@@ -401,16 +401,6 @@ func TestDevNullWaitsForTheTracker(t *testing.T) {
 	}
 }
 
-func TestLongQuotesAreDropped(t *testing.T) {
-	report := "It broke: " + strings.Repeat("abcdefghij", 10) + " and more"
-	if got := field(report, report, 300); got != "" {
-		t.Error(got)
-	}
-	if got := field("It broke.", report, 300); got != "It broke." {
-		t.Error(got)
-	}
-}
-
 func TestGitHub(t *testing.T) {
 	var calls []string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

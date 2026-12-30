@@ -86,12 +86,12 @@ func TestBudget(t *testing.T) {
 	}
 }
 
-// A stand-in for Claude Code that says what it was run with.
-func TestClaudeGetsNoToolsAndNoSecrets(t *testing.T) {
+// A stand-in program that says what it was run with.
+func TestCLIGetsNoToolsAndNoSecrets(t *testing.T) {
 	t.Setenv("ACKBAR_SECRET_THING", "x")
-	script := filepath.Join(t.TempDir(), "claude")
+	script := filepath.Join(t.TempDir(), "model")
 	os.WriteFile(script, []byte("#!/bin/sh\nprintf '{\"result\":\"%s|%s\",\"total_cost_usd\":0.2}' \"$ACKBAR_SECRET_THING\" \"$(echo $* | grep -c -e '--strict-mcp-config')\"\n"), 0o700)
-	c := &Claude{Command: []string{script}, Name: "haiku", Budget: &Budget{File: filepath.Join(t.TempDir(), "s.json"), PerDay: 0.1}}
+	c := &CLI{Command: []string{script}, Name: "haiku", Budget: &Budget{File: filepath.Join(t.TempDir(), "s.json"), PerDay: 0.1}}
 	got, err := c.Ask(t.Context(), "system", "prompt")
 	if err != nil || got != "|1" {
 		t.Fatal(got, err)

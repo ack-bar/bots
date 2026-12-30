@@ -36,6 +36,4 @@ go.work.sum
 .env.*
 *.key
 *.pem
-# A live rulebook and its examples stay private.
-/private/
 .DS_Store

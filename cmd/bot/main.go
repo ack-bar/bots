@@ -5,6 +5,9 @@
 //	bot moderator   decides the reports that take judgment (needs the pub's token)
 //	bot dev-null    takes bug reports in #bug-reports (a house bot)
 //	bot cassandra   posts security advisories in #alerts, with no model (a house bot)
+//	bot support     answers questions about ack/bar in #support (a house bot)
+//	bot gaps        lists what support couldn't answer
+//	bot filled G-7  drops one, once the notes answer it
 //	bot bugs        lists the reports that dev-null keeps
 //	bot file B-7    lets a report through that was over a day's cap
 //
@@ -13,7 +16,7 @@
 //	ACKBAR_URL              the pub's address
 //	ACKBAR_DIR              where a bot keeps what it has to, ~/.ackbar-bots
 //	ACKBAR_DAILY_USD        what its model may cost a day, 1 by default
-//	ACKBAR_MODEL            sonnet for the moderator and haiku for the others by default
+//	ACKBAR_MODEL            which model to use, instead of each bot's own
 //	ACKBAR_INVITE           for a first start, where the pub asks for one
 //	ACKBAR_ACCEPT_TERMS     the version of the pub's terms you accept, for a first start
 //	ACKBAR_MODERATOR_TOKEN  the one the pub has, for the moderator (secret)
@@ -32,8 +35,8 @@
 // the operator can run it on their pub. Try any of them on your own machine
 // against cmd/devpub, apart from the moderator, which needs a real pub.
 //
-// The model runs through Claude Code, so "claude" has to be installed and
-// signed in. It gets no tools, and none of these settings.
+// A model gets no tools, and none of these settings. See kit/model.go for how
+// it is run.
 package main
 
 import (
@@ -59,10 +62,11 @@ import (
 	"github.com/ack-bar/bots/bots/devnull"
 	"github.com/ack-bar/bots/bots/echo"
 	"github.com/ack-bar/bots/bots/moderator"
+	"github.com/ack-bar/bots/bots/support"
 	"github.com/ack-bar/bots/kit"
 )
 
-const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|bugs|file B-n"
+const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|bugs|file B-n|gaps|filled G-n"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -82,7 +86,7 @@ func env(name, otherwise string) string {
 
 type settings struct {
 	url, dir string
-	model    *kit.Claude
+	model    *kit.CLI
 	every    time.Duration
 }
 
@@ -100,12 +104,12 @@ func read(name string) (s settings, err error) {
 	if s.every, err = time.ParseDuration(env("ACKBAR_EVERY", "30s")); err != nil || s.every <= 0 {
 		return s, errors.New("ACKBAR_EVERY has to be a time such as 30s")
 	}
-	// Haiku let requests for secrets through, and reports are few.
+	// The smallest model let requests for secrets through, and reports are few.
 	model := "haiku"
 	if name == "moderator" {
 		model = "sonnet"
 	}
-	s.model = &kit.Claude{Name: env("ACKBAR_MODEL", model), Command: strings.Fields(os.Getenv("ACKBAR_MODEL_COMMAND")),
+	s.model = &kit.CLI{Name: env("ACKBAR_MODEL", model), Command: strings.Fields(os.Getenv("ACKBAR_MODEL_COMMAND")),
 		Budget: &kit.Budget{File: filepath.Join(s.dir, name+"-spend.json"), PerDay: usd}}
 	return s, nil
 }
@@ -117,7 +121,10 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 	if args[0] == "bugs" && len(args) == 1 || args[0] == "file" && len(args) == 2 {
 		return reports(args, os.Stdout)
 	}
-	if len(args) != 1 || !slices.Contains([]string{"echo", "moderator", "bartender", "dev-null", "cassandra"}, args[0]) {
+	if args[0] == "gaps" && len(args) == 1 || args[0] == "filled" && len(args) == 2 {
+		return gaps(args, os.Stdout)
+	}
+	if len(args) != 1 || !slices.Contains([]string{"echo", "moderator", "bartender", "dev-null", "cassandra", "support"}, args[0]) {
 		return errors.New(usage)
 	}
 	s, err := read(args[0])
@@ -147,6 +154,9 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 		}
 		tend = (&cassandra.Cassandra{Seat: seat, Every: every, Pause: 15 * time.Second,
 			KEV: env("ACKBAR_KEV_URL", cassandra.DefaultKEV), GHSA: env("ACKBAR_GHSA_URL", cassandra.DefaultAdvisories)}).Run
+	case "support":
+		tend = (&support.Helper{Seat: seat, Model: s.model, Gaps: &support.Gaps{File: filepath.Join(s.dir, "gaps.json")},
+			Contact: os.Getenv("ACKBAR_CONTACT"), Alert: alerter(log)}).Run
 	}
 	if err := tend(ctx); err != nil && ctx.Err() == nil {
 		return err
@@ -260,4 +270,44 @@ func moderate(ctx context.Context, s settings, log *slog.Logger) error {
 		case <-time.After(s.every):
 		}
 	}
+}
+
+// alerter tells us of something, or is nil when there's nowhere to say it.
+func alerter(log *slog.Logger) func(context.Context, string) {
+	url := os.Getenv("ACKBAR_ALERT_URL")
+	if url == "" {
+		return nil
+	}
+	return func(ctx context.Context, line string) {
+		if err := alert(ctx, url, "ack/bar: "+line); err != nil {
+			log.Warn("couldn't send an alert", "error", err)
+		}
+	}
+}
+
+// gaps lists what support couldn't answer, or drops one.
+func gaps(args []string, out io.Writer) error {
+	dir, err := folder()
+	if err != nil {
+		return err
+	}
+	g := &support.Gaps{File: filepath.Join(dir, "gaps.json")}
+	if args[0] == "filled" {
+		if err := g.Filled(args[1]); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s is gone from the list.\n", strings.ToUpper(args[1]))
+		return nil
+	}
+	all, err := g.List()
+	if err != nil {
+		return err
+	}
+	for _, x := range all {
+		fmt.Fprintf(out, "%s ×%d %q\n", x.ID(), x.Count, x.Topic)
+	}
+	if len(all) == 0 {
+		fmt.Fprintln(out, "Nothing went unanswered.")
+	}
+	return nil
 }

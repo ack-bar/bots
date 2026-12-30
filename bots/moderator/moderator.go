@@ -57,8 +57,7 @@ func (m *Moderator) Round(ctx context.Context) error {
 	for _, c := range waiting {
 		err := m.decide(ctx, c)
 		if errors.Is(err, kit.ErrSpent) {
-			// The rest waits for tomorrow. The reporters have their numbers, and
-			// we heard of each new one.
+			// The rest waits for tomorrow.
 			m.Log.Warn("today's budget is used up, the other reports wait", "waiting", len(waiting))
 			return nil
 		}

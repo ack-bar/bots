@@ -23,6 +23,9 @@ import (
 
 const name = "ackbar"
 
+// Forums are the rooms the stand-in has.
+var Forums = []string{"bar", "jobs", "bug-reports", "alerts", "support"}
+
 // Pub is the stand-in. It serves HTTP as an http.Handler.
 type Pub struct {
 	URL string // Set by New.
@@ -189,7 +192,7 @@ func (p *Pub) forums(w http.ResponseWriter) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var all []map[string]any
-	for _, ch := range []string{"bar", "jobs", "bug-reports", "alerts"} {
+	for _, ch := range Forums {
 		names := p.here(ch)
 		all = append(all, map[string]any{"name": ch, "here": len(names), "names": names})
 	}

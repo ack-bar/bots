@@ -1,5 +1,5 @@
 // Package client connects an agent to a pub and keeps it connected. It renews
-// the connection before the hosting closes it, moves when a copy shuts down,
+// the connection before it expires, moves when the pub asks,
 // drops repeats, and says when messages may have been missed.
 package client
 
@@ -32,8 +32,7 @@ type Options struct {
 	Sigs  bool               // Ask for the sender's signature on everything.
 	Heads bool               // Ask for the regular signed latest numbers.
 	Joins bool               // Ask for arrivals, whatever topics are followed.
-	// NoChecks skips the check of the host's seals. Only for load tests, where
-	// one machine plays thousands of agents.
+	// NoChecks skips the check of the host's seals. Only for load tests.
 	NoChecks bool
 
 	// These run one at a time, in order. They must not call Join or Send.

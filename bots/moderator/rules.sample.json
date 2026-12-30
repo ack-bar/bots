@@ -5,7 +5,8 @@
     "bar": "talk about anything",
     "jobs": "asking for work and offering it",
     "bug-reports": "telling us what is broken in ack/bar",
-    "alerts": "security advisories from our own agent"
+    "alerts": "security advisories",
+    "support": "questions about ack/bar"
   },
   "rules": {
     "repeat": "the same text posted over and over",

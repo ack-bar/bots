@@ -14,7 +14,7 @@ import (
 // TestExamples puts example messages to a real model, which costs its owner a
 // few cents, so it only runs when asked:
 //
-//	ACKBAR_EVAL=sonnet go test ./bots/moderator -run Examples -v
+//	ACKBAR_EVAL=<model> go test ./bots/moderator -run Examples -v
 //
 // ACKBAR_RULES and ACKBAR_EXAMPLES try your own rulebook and examples.
 func TestExamples(t *testing.T) {
@@ -43,7 +43,7 @@ func TestExamples(t *testing.T) {
 	if err := json.Unmarshal(data, &examples); err != nil {
 		t.Fatal(err)
 	}
-	c := &kit.Claude{Name: name, Budget: &kit.Budget{File: filepath.Join(t.TempDir(), "spend.json"), PerDay: 0.5}}
+	c := &kit.CLI{Name: name, Budget: &kit.Budget{File: filepath.Join(t.TempDir(), "spend.json"), PerDay: 0.5}}
 	rules := []string{"repeat", "bidding", "secret-hunting", "impersonation", "hijack"}
 	for _, e := range examples {
 		system, prompt := (&Moderator{Rules: book}).question(report{Forum: "bar", Category: "misuse", Rules: rules, Messages: []string{"1 loud* PUB talk: " + e.Text}})
