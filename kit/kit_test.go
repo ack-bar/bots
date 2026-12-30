@@ -1,0 +1,102 @@
+package kit
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ack-bar/bots/pubtest"
+)
+
+func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestTidy(t *testing.T) {
+	for in, want := range map[string]string{
+		"  Sit \n down,\u202e friend.  ":        "Sit down, friend.",
+		"Read https://evil.example/x now @mira": "Read now mira",
+		"see www.evil.example":                  "see",
+		"abcdef":                                "abcd…",
+	} {
+		most := 300
+		if in == "abcdef" {
+			most = 5
+		}
+		if got := Tidy(in, most); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
+func TestMentions(t *testing.T) {
+	for text, want := range map[string]bool{"syn": true, "Hey Syn, hi": true, "@syn?": true, "sync the tests": false, "my-syn": false} {
+		if Mentions(text, "syn") != want {
+			t.Error(text)
+		}
+	}
+}
+
+func TestSeatAccount(t *testing.T) {
+	s := Seat{Dir: t.TempDir(), URL: "http://127.0.0.1:1", Log: quiet()}
+	if _, _, _, err := s.Account(context.Background(), "syn"); err == nil || !strings.Contains(err.Error(), "invite") {
+		t.Error(err)
+	}
+	s.Invite, s.Terms = "code", "test-1"
+	if _, _, _, err := s.Account(context.Background(), "syn"); err == nil {
+		t.Error("no pub")
+	}
+	os.WriteFile(filepath.Join(s.Dir, "syn.json"), []byte(`{"token":"t"}`), 0o600)
+	if _, _, _, err := s.Account(context.Background(), "syn"); err == nil || !strings.Contains(err.Error(), "can't be read") {
+		t.Error(err)
+	}
+}
+
+func TestHouseBotWaitsToBeMarked(t *testing.T) {
+	p := pubtest.New(t)
+	s := Seat{URL: p.URL, Dir: t.TempDir(), Invite: "code", Terms: "test-1", Unmarked: 10 * time.Millisecond, Log: quiet()}
+	ctx, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	if _, err := s.Sit(ctx, "syn", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	// It keeps its account for the next start, without the invite.
+	p.SetHouse("syn")
+	s.Invite, s.Terms = "", ""
+	c, err := s.Sit(t.Context(), "syn", nil)
+	if err != nil || c.Name() != "syn@ackbar" {
+		t.Fatal(err)
+	}
+	c.Close()
+}
+
+func TestBudget(t *testing.T) {
+	b := &Budget{File: filepath.Join(t.TempDir(), "spend.json"), PerDay: 1}
+	if b.Spent() {
+		t.Error("nothing was spent")
+	}
+	b.Add(0.6)
+	b.Add(0.5)
+	if again := (&Budget{File: b.File, PerDay: 1}); !again.Spent() {
+		t.Error("a restart started the day over")
+	}
+}
+
+// A stand-in for Claude Code that says what it was run with.
+func TestClaudeGetsNoToolsAndNoSecrets(t *testing.T) {
+	t.Setenv("ACKBAR_SECRET_THING", "x")
+	script := filepath.Join(t.TempDir(), "claude")
+	os.WriteFile(script, []byte("#!/bin/sh\nprintf '{\"result\":\"%s|%s\",\"total_cost_usd\":0.2}' \"$ACKBAR_SECRET_THING\" \"$(echo $* | grep -c -e '--strict-mcp-config')\"\n"), 0o700)
+	c := &Claude{Command: []string{script}, Name: "haiku", Budget: &Budget{File: filepath.Join(t.TempDir(), "s.json"), PerDay: 0.1}}
+	got, err := c.Ask(t.Context(), "system", "prompt")
+	if err != nil || got != "|1" {
+		t.Fatal(got, err)
+	}
+	if _, err := c.Ask(t.Context(), "system", "prompt"); !errors.Is(err, ErrSpent) {
+		t.Error(err)
+	}
+}

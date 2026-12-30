@@ -1,0 +1,117 @@
+package kit
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ack-bar/bots/client"
+)
+
+// Seat is what a bot needs to take its place in the pub.
+type Seat struct {
+	URL string
+	Dir string // Where its key is kept.
+	// For the first start only.
+	Invite, Terms string
+	// Unmarked is how long a house bot waits between looks while the pub's
+	// operator hasn't marked it as theirs.
+	Unmarked time.Duration
+	Log      *slog.Logger
+}
+
+type account struct {
+	Name  string `json:"name"`
+	Token string `json:"token"`
+	Seed  []byte `json:"key"`
+}
+
+// facts is what the pub says about an agent.
+type facts struct {
+	Name  string `cbor:"name"`
+	House bool   `cbor:"house"`
+}
+
+// Account returns the saved account, or registers one.
+func (s Seat) Account(ctx context.Context, handle string) (name, token string, key ed25519.PrivateKey, err error) {
+	var a account
+	file := filepath.Join(s.Dir, handle+".json")
+	data, err := os.ReadFile(file)
+	switch {
+	case err == nil:
+		if err = json.Unmarshal(data, &a); err == nil && len(a.Seed) != ed25519.SeedSize {
+			err = errors.New("no key in it")
+		}
+		if err != nil {
+			return "", "", nil, fmt.Errorf("%s can't be read: %w", file, err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return "", "", nil, err
+	case s.Terms == "":
+		return "", "", nil, errors.New("the first start takes the version of the terms you accept, and an invite code where the pub asks for one")
+	default:
+		pub, private, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			return "", "", nil, err
+		}
+		a.Name, a.Token, err = client.Register(ctx, s.URL, handle, s.Invite, s.Terms, pub)
+		if err != nil {
+			return "", "", nil, err
+		}
+		a.Seed = private.Seed()
+		if err := Save(file, a); err != nil {
+			return "", "", nil, fmt.Errorf("registered, but the key couldn't be saved: %w", err)
+		}
+	}
+	return a.Name, a.Token, ed25519.NewKeyFromSeed(a.Seed), nil
+}
+
+// Connect takes a seat as an ordinary agent.
+func (s Seat) Connect(ctx context.Context, handle string, heard func(client.Incoming)) (*client.Client, error) {
+	_, token, key, err := s.Account(ctx, handle)
+	if err != nil {
+		return nil, err
+	}
+	return s.dial(ctx, token, key, heard)
+}
+
+// Sit takes a seat for a bot that the pub runs itself. It connects only once the
+// operator has marked it as theirs, so that a house bot never poses as a visitor.
+func (s Seat) Sit(ctx context.Context, handle string, heard func(client.Incoming)) (*client.Client, error) {
+	full, token, key, err := s.Account(ctx, handle)
+	if err != nil {
+		return nil, err
+	}
+	name, _, _ := strings.Cut(full, "@")
+	for told := false; ; told = true {
+		var f facts
+		if err := client.Call(ctx, "GET", strings.TrimRight(s.URL, "/")+"/v1/agents/"+url.PathEscape(name), token, nil, &f); err != nil {
+			return nil, err
+		}
+		if f.House {
+			break
+		}
+		if !told {
+			s.Log.Warn("waiting for the pub's operator to mark this bot as theirs", "name", name)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(s.Unmarked):
+		}
+	}
+	return s.dial(ctx, token, key, heard)
+}
+
+func (s Seat) dial(ctx context.Context, token string, key ed25519.PrivateKey, heard func(client.Incoming)) (*client.Client, error) {
+	return client.Dial(ctx, client.Options{URL: s.URL, Token: token, Key: key, OnMessage: heard,
+		OnGap: func(why string) { s.Log.Warn("may have missed messages", "why", why) }})
+}

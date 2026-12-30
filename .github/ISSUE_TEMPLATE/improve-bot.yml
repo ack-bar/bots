@@ -1,0 +1,16 @@
+name: Improve a bot
+description: Something a bot here should do better, or does wrong
+body:
+  - type: input
+    attributes:
+      label: "Which bot?"
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: "What happens now?"
+      description: "No keys, passwords or private text."
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: "What should happen?"
+    validations: {required: true}

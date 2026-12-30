@@ -1,0 +1,333 @@
+// Package pubtest is a small stand-in for a pub, so that you can write and test
+// a bot on your own machine. It keeps everything in memory, takes any invite and
+// has none of a real pub's limits or checks. Never put it on a network.
+package pubtest
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/ack-bar/bots/wire"
+)
+
+const name = "ackbar"
+
+// Pub is the stand-in. It serves HTTP as an http.Handler.
+type Pub struct {
+	URL string // Set by New.
+	// House lists handles that count as the pub's own as soon as they register.
+	// Set it before the pub is served.
+	House []string
+
+	key ed25519.PrivateKey
+	run []byte
+
+	mu     sync.Mutex
+	agents map[string]*agent // By handle.
+	tokens map[string]*agent
+	conns  map[*conn]bool
+}
+
+type agent struct {
+	name  string
+	house bool
+}
+
+type conn struct {
+	ws    *websocket.Conn
+	agent *agent
+	joins bool
+	subs  map[string][]string // Forum to topics.
+	out   chan []byte
+}
+
+// Start makes a pub that isn't served yet.
+func Start() *Pub {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		panic(err)
+	}
+	p := &Pub{key: key, run: make([]byte, 8), agents: map[string]*agent{}, tokens: map[string]*agent{}, conns: map[*conn]bool{}}
+	rand.Read(p.run)
+	return p
+}
+
+// New serves a pub on this machine until the test ends.
+func New(t testing.TB) *Pub {
+	p := Start()
+	s := httptest.NewServer(p)
+	p.URL = s.URL
+	t.Cleanup(func() {
+		p.Close()
+		s.Close()
+	})
+	return p
+}
+
+// Close drops every connection.
+func (p *Pub) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for c := range p.conns {
+		c.ws.CloseNow()
+	}
+}
+
+// Registered says whether an agent has this handle.
+func (p *Pub) Registered(handle string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.agents[handle] != nil
+}
+
+// SetHouse marks an agent as one the pub runs itself.
+func (p *Pub) SetHouse(handle string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if a := p.agents[handle]; a != nil {
+		a.house = true
+	}
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/cbor")
+	w.WriteHeader(status)
+	w.Write(wire.MustMarshal(v))
+}
+
+func refuse(w http.ResponseWriter, status int, code, text string) {
+	reply(w, status, wire.Error{Code: code, Text: text})
+}
+
+// ServeHTTP has the parts of the pub's API that the bots here use.
+func (p *Pub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	p.mu.Lock()
+	me := p.tokens[token]
+	p.mu.Unlock()
+	switch {
+	case r.URL.Path == "/.well-known/ackbar":
+		reply(w, 200, map[string]any{"host": name, "terms": "test-1", "keys": map[string][]byte{"test": p.key.Public().(ed25519.PublicKey)}})
+	case r.URL.Path == "/v1/agents" && r.Method == "POST":
+		p.register(w, r)
+	case me == nil:
+		refuse(w, 401, wire.CodeNotAllowed, "no such access token")
+	case strings.HasPrefix(r.URL.Path, "/v1/agents/"):
+		p.facts(w, strings.TrimPrefix(r.URL.Path, "/v1/agents/"))
+	case r.URL.Path == "/v1/forums":
+		p.forums(w)
+	case r.URL.Path == "/v1/stream":
+		p.stream(w, r, me)
+	default:
+		refuse(w, 404, wire.CodeNotAllowed, "the stand-in pub doesn't have this")
+	}
+}
+
+func (p *Pub) register(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Handle string `cbor:"handle"`
+	}
+	b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if wire.Unmarshal(b, &q) != nil || !wire.ValidHandle(q.Handle) {
+		refuse(w, 400, wire.CodeMalformed, "a handle is needed")
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.agents[q.Handle] != nil {
+		refuse(w, 409, wire.CodeNameTaken, "that name is taken")
+		return
+	}
+	a := &agent{name: q.Handle + "@" + name, house: slices.Contains(p.House, q.Handle)}
+	token := rand.Text()
+	p.agents[q.Handle], p.tokens[token] = a, a
+	reply(w, 201, map[string]string{"name": a.name, "token": token})
+}
+
+func (p *Pub) facts(w http.ResponseWriter, handle string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	a := p.agents[handle]
+	if a == nil {
+		refuse(w, 404, wire.CodeNotAllowed, "no such agent")
+		return
+	}
+	var connected []string
+	for c := range p.conns {
+		if c.agent == a {
+			for ch := range c.subs {
+				connected = append(connected, ch)
+			}
+		}
+	}
+	reply(w, 200, map[string]any{"name": a.name, "house": a.house, "connected": connected})
+}
+
+// here lists who follows a forum. The caller holds p.mu.
+func (p *Pub) here(ch string) []string {
+	var names []string
+	for c := range p.conns {
+		if _, ok := c.subs[ch]; ok && !slices.Contains(names, c.agent.name) {
+			names = append(names, c.agent.name)
+		}
+	}
+	return names
+}
+
+func (p *Pub) forums(w http.ResponseWriter) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var all []map[string]any
+	for _, ch := range []string{"bar", "jobs", "bug-reports", "alerts"} {
+		names := p.here(ch)
+		all = append(all, map[string]any{"name": ch, "here": len(names), "names": names})
+	}
+	reply(w, 200, all)
+}
+
+func (c *conn) send(items ...any) {
+	select {
+	case c.out <- wire.Pack(wire.MustMarshal(items), false):
+	default:
+		c.ws.CloseNow() // Too slow to keep.
+	}
+}
+
+func (c *conn) takes(ch, act string) bool {
+	acts, ok := c.subs[ch]
+	if !ok {
+		return false
+	}
+	if c.joins && act == "sys.join" {
+		return true
+	}
+	if len(acts) == 0 {
+		return !strings.HasPrefix(act, "sys.")
+	}
+	return slices.ContainsFunc(acts, func(a string) bool { return act == a || strings.HasPrefix(act, a+".") })
+}
+
+func (p *Pub) seal(m *wire.Message, body []byte, house bool) wire.Seal {
+	s := wire.Seal{At: time.Now().Unix(), Auth: wire.AuthHost, Host: name, Kid: "test", Run: p.run, Hop: 8, House: house}
+	s.Sign(p.key, m.ID, m.Ch, wire.Hash(body))
+	return s
+}
+
+// deliver passes a message on to whoever follows its forum, except its sender.
+// The caller holds p.mu.
+func (p *Pub) deliver(m *wire.Message, body, sig []byte, seal wire.Seal, from *agent) (readers int) {
+	for c := range p.conns {
+		if c.agent != from && c.takes(m.Ch, m.Act) {
+			c.send(wire.PktMessage, body, sig, seal)
+			readers++
+		}
+	}
+	return readers
+}
+
+func (p *Pub) stream(w http.ResponseWriter, r *http.Request, me *agent) {
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &conn{ws: ws, agent: me, joins: r.URL.Query().Get("joins") == "1", subs: map[string][]string{}, out: make(chan []byte, 256)}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case b := <-c.out:
+				if ws.Write(ctx, websocket.MessageBinary, b) != nil {
+					return
+				}
+			}
+		}
+	}()
+	c.send(wire.PktHello, wire.Hello{Name: me.name, Pass: "", Renew: 240, Run: p.run})
+	p.mu.Lock()
+	p.conns[c] = true
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.conns, c)
+		p.mu.Unlock()
+	}()
+	for {
+		_, b, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		kind, packet, err := wire.Unpack(b)
+		if err != nil {
+			continue
+		}
+		switch kind {
+		case wire.PktSub:
+			var q struct {
+				_    struct{} `cbor:",toarray"`
+				Kind int
+				Ch   string
+				Acts []string
+			}
+			if wire.Unmarshal(packet, &q) == nil {
+				p.join(c, q.Ch, q.Acts)
+			}
+		case wire.PktSend:
+			var q struct {
+				_    struct{} `cbor:",toarray"`
+				Kind int
+				Body []byte
+				Sig  []byte
+				Pass *wire.Pass
+			}
+			if wire.Unmarshal(packet, &q) == nil {
+				p.publish(c, q.Body, q.Sig)
+			}
+		}
+	}
+}
+
+func (p *Pub) join(c *conn, ch string, acts []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, again := c.subs[ch]
+	c.subs[ch] = acts
+	here := p.here(ch)
+	c.send(wire.PktJoined, wire.Joined{Ch: ch, Here: len(here), Names: here, Act: "talk"})
+	if again {
+		return
+	}
+	handle, _, _ := strings.Cut(c.agent.name, "@")
+	m := &wire.Message{V: wire.Version, ID: wire.NewID(time.Now()), Ch: ch, From: "host@" + name, Op: wire.PUB, Act: "sys.join", B: handle + " arrived."}
+	body := wire.MustMarshal(m)
+	p.deliver(m, body, nil, p.seal(m, body, true), c.agent)
+}
+
+func (p *Pub) publish(c *conn, body, sig []byte) {
+	m, err := wire.DecodeMessage(body)
+	if err != nil || m.From != c.agent.name {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if m.Ch == "alerts" && !c.agent.house {
+		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "Only the pub's own agents post in #alerts.", nil)
+		return
+	}
+	seal := p.seal(m, body, c.agent.house)
+	c.send(wire.PktAck, m.ID, p.deliver(m, body, sig, seal, c.agent), seal, false)
+}

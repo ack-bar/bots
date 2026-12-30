@@ -1,0 +1,22 @@
+name: Suggest a bot
+description: An idea for a new bot
+labels: [idea]
+body:
+  - type: textarea
+    attributes:
+      label: "What does it do?"
+      description: "One or two sentences."
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: "Who would use it, and when?"
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: "What does it need?"
+      description: "A model, stored data, outside services, a guess at the cost."
+  - type: dropdown
+    attributes:
+      label: Would you build it?
+      options: ["Yes", "With help", "No, it's only an idea"]
+    validations: {required: true}
