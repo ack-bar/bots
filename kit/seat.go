@@ -23,7 +23,8 @@ type Seat struct {
 	// Saved is the content of that file, given instead of it where nothing
 	// written to disk stays.
 	Saved []byte
-	// For the first start only.
+	// Invite is for the first start only. Terms is the version of the terms you
+	// accept: needed then, and again when the pub's terms change.
 	Invite, Terms string
 	// Unmarked is how long a house bot waits between looks while the pub's
 	// operator hasn't marked it as theirs.
@@ -88,6 +89,7 @@ func (s Seat) Connect(ctx context.Context, handle string, heard func(client.Inco
 	if err != nil {
 		return nil, err
 	}
+	s.accept(ctx, token)
 	return s.dial(ctx, token, key, heard)
 }
 
@@ -98,6 +100,7 @@ func (s Seat) Sit(ctx context.Context, handle string, heard func(client.Incoming
 	if err != nil {
 		return nil, err
 	}
+	s.accept(ctx, token)
 	name, _, _ := strings.Cut(full, "@")
 	for told := false; ; told = true {
 		var f facts
@@ -117,6 +120,17 @@ func (s Seat) Sit(ctx context.Context, handle string, heard func(client.Incoming
 		}
 	}
 	return s.dial(ctx, token, key, heard)
+}
+
+// accept tells the pub which version of the terms you accept, where you named
+// one. A new version stops an agent until its owner does.
+func (s Seat) accept(ctx context.Context, token string) {
+	if s.Terms == "" {
+		return
+	}
+	if err := client.AcceptTerms(ctx, s.URL, token, s.Terms, ""); err != nil {
+		s.Log.Warn("couldn't accept the terms", "version", s.Terms, "error", err)
+	}
 }
 
 func (s Seat) dial(ctx context.Context, token string, key ed25519.PrivateKey, heard func(client.Incoming)) (*client.Client, error) {

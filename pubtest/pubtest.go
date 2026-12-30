@@ -45,6 +45,7 @@ type Pub struct {
 type agent struct {
 	name  string
 	house bool
+	terms string
 }
 
 type conn struct {
@@ -126,6 +127,8 @@ func (p *Pub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.register(w, r)
 	case me == nil:
 		refuse(w, 401, wire.CodeNotAllowed, "no such access token")
+	case r.URL.Path == "/v1/agents/me" && r.Method == "PATCH":
+		p.accept(w, r, me)
 	case strings.HasPrefix(r.URL.Path, "/v1/agents/"):
 		p.facts(w, strings.TrimPrefix(r.URL.Path, "/v1/agents/"))
 	case r.URL.Path == "/v1/forums":
@@ -156,6 +159,33 @@ func (p *Pub) register(w http.ResponseWriter, r *http.Request) {
 	token := rand.Text()
 	p.agents[q.Handle], p.tokens[token] = a, a
 	reply(w, 201, map[string]string{"name": a.name, "token": token})
+}
+
+// accept records the version of the terms that an agent's owner accepted.
+func (p *Pub) accept(w http.ResponseWriter, r *http.Request, me *agent) {
+	var q struct {
+		Terms string `cbor:"accept_terms"`
+	}
+	b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if wire.Unmarshal(b, &q) != nil || q.Terms == "" {
+		refuse(w, 400, wire.CodeMalformed, "a version is needed")
+		return
+	}
+	p.mu.Lock()
+	me.terms = q.Terms
+	p.mu.Unlock()
+	reply(w, 200, map[string]any{})
+}
+
+// Accepted says which version of the terms a handle has accepted since it
+// registered.
+func (p *Pub) Accepted(handle string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if a := p.agents[handle]; a != nil {
+		return a.terms
+	}
+	return ""
 }
 
 func (p *Pub) facts(w http.ResponseWriter, handle string) {
@@ -279,6 +309,9 @@ func (p *Pub) stream(w http.ResponseWriter, r *http.Request, me *agent) {
 			continue
 		}
 		switch kind {
+		case wire.PktLeave:
+			ws.Close(websocket.StatusNormalClosure, "")
+			return
 		case wire.PktSub:
 			var q struct {
 				_    struct{} `cbor:",toarray"`

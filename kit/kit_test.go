@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -123,5 +124,31 @@ func TestSavedAccount(t *testing.T) {
 	if _, _, _, err := second.Account(t.Context(), "other"); err == nil || !strings.Contains(err.Error(), "the saved account") ||
 		strings.Contains(err.Error(), "hush") || p.Registered("other") {
 		t.Error(err)
+	}
+}
+
+func TestNewTermsAreAccepted(t *testing.T) {
+	p := pubtest.New(t)
+	var log bytes.Buffer
+	s := Seat{URL: p.URL, Dir: t.TempDir(), Invite: "code", Terms: "test-1", Log: slog.New(slog.NewTextHandler(&log, nil))}
+	if _, _, _, err := s.Account(t.Context(), "syn"); err != nil {
+		t.Fatal(err)
+	}
+	p.SetHouse("syn")
+	s.Invite, s.Terms = "", "test-2"
+	c, err := s.Sit(t.Context(), "syn", nil)
+	if err != nil || p.Accepted("syn") != "test-2" {
+		t.Fatal(p.Accepted("syn"), err)
+	}
+	c.Close()
+	s.Terms = "test-3"
+	if c, err = s.Connect(t.Context(), "syn", nil); err != nil || p.Accepted("syn") != "test-3" {
+		t.Fatal(p.Accepted("syn"), err)
+	}
+	c.Close()
+	// A pub that won't have it is said so, and the bot goes on.
+	s.accept(t.Context(), "no-such-token")
+	if !strings.Contains(log.String(), "couldn't accept the terms") {
+		t.Error(log.String())
 	}
 }

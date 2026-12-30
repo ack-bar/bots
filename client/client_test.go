@@ -356,3 +356,49 @@ func TestNewTermsStopTheClient(t *testing.T) {
 		t.Error("it kept trying:", n)
 	}
 }
+
+// A replaced connection is read until the pub closes it. If it ends any other
+// way, or not at all, messages may be missing, and the agent hears that.
+func TestOldConnectionThatDoesNotEndProperly(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct {
+		end  func(*side)
+		gaps bool
+	}{
+		"closed properly": {func(s *side) { s.Close(websocket.StatusNormalClosure, "") }, false},
+		"broken off":      {func(s *side) { s.CloseNow() }, true},
+		"never ends":      {func(s *side) { <-s.ctx.Done() }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			moved := make(chan struct{})
+			f := &fake{}
+			f.serve = func(n int, s *side) {
+				if n == 0 {
+					s.send(wire.PktMove, 0)
+					// The client says that it leaves, a second after it moved.
+					s.Read(s.ctx)
+					x.end(s)
+					return
+				}
+				close(moved)
+				s.Read(s.ctx)
+			}
+			_, h, err := start(t, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-moved
+			if x.gaps {
+				// Longer than the client reads the old one for.
+				time.Sleep(retireAfter)
+				h.wait(t, "", "old connection broke off")
+				return
+			}
+			time.Sleep(overlap + time.Second)
+			if _, gaps := h.get(); gaps != "" {
+				t.Error("told of a gap:", gaps)
+			}
+		})
+	}
+}

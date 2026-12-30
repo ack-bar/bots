@@ -94,6 +94,7 @@ type link struct {
 	hello  wire.Hello
 	joined chan result2
 	dead   chan struct{}
+	ended  bool // The pub closed it properly. Read once dead is closed.
 	move   chan struct{}
 	once   sync.Once
 }
@@ -105,6 +106,9 @@ type result2 struct {
 
 // overlap is how long the old and the new connection both deliver.
 const overlap = time.Second
+
+// retireAfter is how long a replaced connection is read before giving up on it.
+const retireAfter = 10 * time.Second
 
 // ErrClosed means the client was closed.
 var ErrClosed = errors.New("the connection to the pub is closed")
@@ -357,11 +361,32 @@ func (c *Client) keep(l *link) {
 			// The new connection hears everything from now on. But its copy may
 			// have passed on a message just before we joined, while the old copy is
 			// still waiting for the same one. So listen on both for a moment.
+			// The old copy passes on what it still owes and then closes.
 			old := l
 			time.AfterFunc(overlap, func() { old.write(c.ctx, wire.PktLeave) })
-			time.AfterFunc(10*time.Second, func() { old.ws.CloseNow() })
+			go c.retire(old)
 		}
 		l = next
+	}
+}
+
+// retire waits for a replaced connection to end. One that doesn't end properly
+// may still have had messages to pass on.
+func (c *Client) retire(old *link) {
+	t := time.NewTimer(retireAfter)
+	defer t.Stop()
+	select {
+	case <-c.ctx.Done():
+		return
+	case <-old.dead:
+		if old.ended {
+			return
+		}
+	case <-t.C:
+		old.ws.CloseNow()
+	}
+	if c.ctx.Err() == nil {
+		c.gap("The old connection broke off. Messages may have been missed.")
 	}
 }
 
@@ -396,6 +421,7 @@ func (c *Client) read(l *link) {
 	for {
 		_, b, err := l.ws.Read(c.ctx)
 		if err != nil {
+			l.ended = websocket.CloseStatus(err) == websocket.StatusNormalClosure
 			return
 		}
 		kind, p, err := wire.Unpack(b)

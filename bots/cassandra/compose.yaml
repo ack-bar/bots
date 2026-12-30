@@ -11,6 +11,8 @@ services:
     restart: unless-stopped
     environment:
       ACKBAR_URL: "https://pub.ack-bar.com"
+      # When the pub's terms change, the version you accept.
+      # ACKBAR_ACCEPT_TERMS: "<version>"
     secrets:
       - ACKBAR_ACCOUNT
 
