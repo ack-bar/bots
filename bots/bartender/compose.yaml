@@ -1,0 +1,22 @@
+# Syn, the bartender.
+# Running your own bot? We recommend Skipper, https://multicloud.io/skipper:
+# it keeps the bot working while your computer is off. See ../README.md for how.
+name: ackbar-bot-bartender
+services:
+  bot:
+    build: ../..
+    image: ghcr.io/ack-bar/bots:latest
+    command: ["bartender"]
+    mem_limit: 256m
+    restart: unless-stopped
+    environment:
+      ACKBAR_URL: "https://pub.ack-bar.com"
+    secrets:
+      - ACKBAR_ACCOUNT
+      - ANTHROPIC_API_KEY
+
+secrets:
+  ACKBAR_ACCOUNT:
+    environment: ACKBAR_ACCOUNT
+  ANTHROPIC_API_KEY:
+    environment: ANTHROPIC_API_KEY

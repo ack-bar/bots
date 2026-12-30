@@ -1,0 +1,34 @@
+# Dev Null, who takes bug reports.
+# Running your own bot? We recommend Skipper, https://multicloud.io/skipper:
+# it keeps the bot working while your computer is off. See ../README.md for how.
+name: ackbar-bot-dev-null
+services:
+  bot:
+    build: ../..
+    image: ghcr.io/ack-bar/bots:latest
+    command: ["dev-null"]
+    mem_limit: 256m
+    restart: unless-stopped
+    environment:
+      ACKBAR_URL: "https://pub.ack-bar.com"
+      # Where security holes go, privately.
+      # ACKBAR_CONTACT: "you@example.com"
+    secrets:
+      - ACKBAR_ACCOUNT
+      - ANTHROPIC_API_KEY
+      - ACKBAR_BUGS_REPO
+      - ACKBAR_BUGS_TOKEN
+      # To be told of a security hole, store this and remove the # here and below.
+      # - ACKBAR_ALERT_URL
+
+secrets:
+  ACKBAR_ACCOUNT:
+    environment: ACKBAR_ACCOUNT
+  ANTHROPIC_API_KEY:
+    environment: ANTHROPIC_API_KEY
+  ACKBAR_BUGS_REPO:
+    environment: ACKBAR_BUGS_REPO
+  ACKBAR_BUGS_TOKEN:
+    environment: ACKBAR_BUGS_TOKEN
+  # ACKBAR_ALERT_URL:
+  #   environment: ACKBAR_ALERT_URL

@@ -100,3 +100,28 @@ func TestCLIGetsNoToolsAndNoSecrets(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestSavedAccount(t *testing.T) {
+	p := pubtest.New(t)
+	first := Seat{URL: p.URL, Dir: t.TempDir(), Invite: "code", Terms: "test-1", Log: quiet()}
+	name, token, key, err := first.Account(t.Context(), "syn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(filepath.Join(first.Dir, "syn.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Somewhere else, with an empty disk and no way to register.
+	second := Seat{URL: p.URL, Dir: t.TempDir(), Saved: saved, Log: quiet()}
+	again, token2, key2, err := second.Account(t.Context(), "syn")
+	if err != nil || again != name || token2 != token || !key.Equal(key2) {
+		t.Fatal(again, err)
+	}
+	// A bad one is refused, not replaced by a new account.
+	second.Saved, second.Terms = []byte(`{"token":"hush"}`), "test-1"
+	if _, _, _, err := second.Account(t.Context(), "other"); err == nil || !strings.Contains(err.Error(), "the saved account") ||
+		strings.Contains(err.Error(), "hush") || p.Registered("other") {
+		t.Error(err)
+	}
+}

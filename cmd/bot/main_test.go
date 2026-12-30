@@ -142,15 +142,62 @@ func TestDevNullSettings(t *testing.T) {
 func TestModels(t *testing.T) {
 	t.Setenv("ACKBAR_URL", "http://pub.example")
 	t.Setenv("ACKBAR_DIR", t.TempDir())
+	t.Setenv("ACKBAR_MODEL_COMMAND", "")
+	named := func(m kit.Model) (string, string) {
+		switch m := m.(type) {
+		case *kit.CLI:
+			return "cli", m.Name
+		case *kit.API:
+			return "api", m.Name
+		}
+		return "", ""
+	}
 	for name, want := range map[string]string{"moderator": "sonnet", "bartender": "haiku", "dev-null": "haiku"} {
-		t.Setenv("ACKBAR_MODEL", "")
-		if s, err := read(name); err != nil || s.model.Name != want {
-			t.Error(name, err)
+		for key, how := range map[string]string{"": "cli", "k": "api"} {
+			t.Setenv("ANTHROPIC_API_KEY", key)
+			for set, expect := range map[string]string{"": want, "opus": "opus"} {
+				t.Setenv("ACKBAR_MODEL", set)
+				s, err := read(name)
+				if via, model := named(s.model); err != nil || via != how || model != expect {
+					t.Error(name, via, model, err)
+				}
+			}
 		}
-		t.Setenv("ACKBAR_MODEL", "opus")
-		if s, err := read(name); err != nil || s.model.Name != "opus" {
-			t.Error(name, "isn't told which model", err)
-		}
+	}
+	// A command of your own wins over the key.
+	t.Setenv("ACKBAR_MODEL_COMMAND", "mine --fast")
+	if s, _ := read("bartender"); s.model.(*kit.CLI).Command[0] != "mine" {
+		t.Error("the command isn't used")
+	}
+}
+
+func TestRulebookFromTheSettings(t *testing.T) {
+	t.Setenv("ACKBAR_RULES", "")
+	t.Setenv("ACKBAR_RULES_JSON", "")
+	if r, err := rulebook(); r != nil || err != nil {
+		t.Fatal(r, err)
+	}
+	sample, err := os.ReadFile("../../bots/moderator/rules.sample.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACKBAR_RULES_JSON", string(sample))
+	if r, err := rulebook(); r == nil || err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACKBAR_RULES_JSON", "{}")
+	if _, err := rulebook(); err == nil || !strings.Contains(err.Error(), "ACKBAR_RULES_JSON") {
+		t.Error(err)
+	}
+}
+
+func TestSavedAccountFromTheSettings(t *testing.T) {
+	t.Setenv("ACKBAR_URL", "http://127.0.0.1:1")
+	t.Setenv("ACKBAR_DIR", t.TempDir())
+	t.Setenv("ACKBAR_ACCOUNT", "{")
+	err := run(t.Context(), []string{"echo"}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.Contains(err.Error(), "the saved account") {
+		t.Error(err)
 	}
 }
 

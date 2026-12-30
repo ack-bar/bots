@@ -20,6 +20,9 @@ import (
 type Seat struct {
 	URL string
 	Dir string // Where its key is kept.
+	// Saved is the content of that file, given instead of it where nothing
+	// written to disk stays.
+	Saved []byte
 	// For the first start only.
 	Invite, Terms string
 	// Unmarked is how long a house bot waits between looks while the pub's
@@ -44,7 +47,12 @@ type facts struct {
 func (s Seat) Account(ctx context.Context, handle string) (name, token string, key ed25519.PrivateKey, err error) {
 	var a account
 	file := filepath.Join(s.Dir, handle+".json")
-	data, err := os.ReadFile(file)
+	data, err := s.Saved, error(nil)
+	if len(data) > 0 {
+		file = "the saved account"
+	} else {
+		data, err = os.ReadFile(file)
+	}
 	switch {
 	case err == nil:
 		if err = json.Unmarshal(data, &a); err == nil && len(a.Seed) != ed25519.SeedSize {

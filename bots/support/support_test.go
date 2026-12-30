@@ -218,6 +218,9 @@ func TestSupportKeepsWhatItCouldNotAnswer(t *testing.T) {
 	if !strings.Contains(last, "1: a Rust client library") {
 		t.Error("the model doesn't see the open gaps")
 	}
+	if log := d.log.String(); !strings.Contains(log, `topic="a Rust client library"`) || strings.Contains(log, "marvellous") {
+		t.Error("the log should have the topic and not the message:", log)
+	}
 	if data, _ := os.ReadFile(d.Gaps.File); strings.Contains(string(data), "marvellous") {
 		t.Error("the message was kept:", string(data))
 	}

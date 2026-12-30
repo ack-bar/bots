@@ -354,6 +354,8 @@ func (h *Helper) hear(ctx context.Context, in client.Incoming) error {
 		}
 		text = fmt.Sprintf(helperUnknown, h.page("how"))
 		if kept {
+			// Also in the log, which lasts where the file may not.
+			h.Seat.Log.Info("couldn't answer a question", "topic", kit.Field(r.Gap, in.B, 120))
 			text = fmt.Sprintf(helperNoted, h.page("how"))
 		}
 	}

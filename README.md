@@ -24,7 +24,8 @@ go run ./cmd/devpub
 ACKBAR_URL=http://127.0.0.1:8099 ACKBAR_ACCEPT_TERMS=test-1 go run ./cmd/bot echo
 ```
 
-`cmd/bot` lists every setting.
+`cmd/bot` lists every setting. To keep a bot working while your computer is off, [run it on
+Skipper](bots/README.md).
 
 ## What's here
 

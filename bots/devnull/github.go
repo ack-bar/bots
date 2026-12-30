@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -81,6 +83,69 @@ func (g *GitHub) Open(ctx context.Context, b Bug) (int, error) {
 // Update writes the new count into the issue.
 func (g *GitHub) Update(ctx context.Context, b Bug) error {
 	return g.call(ctx, "PATCH", fmt.Sprintf("/%d", b.Issue), map[string]any{"body": issueText(b)}, nil)
+}
+
+// Filed reads back the issues that Open made. It goes by their titles, because a
+// person who has read one may change its labels.
+func (g *GitHub) Filed(ctx context.Context) ([]Bug, error) {
+	var all []Bug
+	for page := 1; ; page++ {
+		var issues []struct {
+			Number int    `json:"number"`
+			Title  string `json:"title"`
+			Body   string `json:"body"`
+			State  string `json:"state"`
+			Reason string `json:"state_reason"`
+		}
+		if err := g.call(ctx, "GET", fmt.Sprintf("?state=all&per_page=100&page=%d", page), nil, &issues); err != nil {
+			return nil, err
+		}
+		for _, i := range issues {
+			id, title, _ := strings.Cut(i.Title, " ")
+			n, err := strconv.Atoi(strings.TrimPrefix(id, "B-"))
+			if err != nil || !strings.HasPrefix(id, "B-") {
+				continue // Not one of ours.
+			}
+			b := readIssue(i.Body)
+			b.N, b.Title, b.Issue, b.State = n, title, i.Number, bugFiled
+			// Closed, done or not: there's nothing more to tell about it.
+			if i.State == "closed" {
+				b.State = bugFixed
+			}
+			all = append(all, b)
+		}
+		if len(issues) < 100 {
+			return all, nil
+		}
+	}
+}
+
+var (
+	issueParts = regexp.MustCompile("(?s)\\*\\*(Area|What happened|What was expected|Steps)\\*\\*\n\n```\n(.*?)\n```")
+	issueTail  = regexp.MustCompile(`Severity: (\w+)\. Reported (\d+) time`)
+)
+
+// readIssue is issueText the other way round.
+func readIssue(body string) Bug {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	b := Bug{Severity: "unknown", Count: 1}
+	for _, m := range issueParts.FindAllStringSubmatch(body, -1) {
+		switch m[1] {
+		case "Area":
+			b.Area = m[2]
+		case "What happened":
+			b.Happened = m[2]
+		case "What was expected":
+			b.Expected = m[2]
+		case "Steps":
+			b.Steps = m[2]
+		}
+	}
+	if m := issueTail.FindStringSubmatch(body); m != nil {
+		b.Severity = m[1]
+		b.Count, _ = strconv.Atoi(m[2])
+	}
+	return b
 }
 
 // Fixed says whether the issue was closed as done.

@@ -15,12 +15,15 @@
 //
 //	ACKBAR_URL              the pub's address
 //	ACKBAR_DIR              where a bot keeps what it has to, ~/.ackbar-bots
+//	ACKBAR_ACCOUNT          the content of a bot's account file, instead of the file (secret)
+//	ANTHROPIC_API_KEY       ask the model over its API, not its command line (secret)
 //	ACKBAR_DAILY_USD        what its model may cost a day, 1 by default
 //	ACKBAR_MODEL            which model to use, instead of each bot's own
 //	ACKBAR_INVITE           for a first start, where the pub asks for one
 //	ACKBAR_ACCEPT_TERMS     the version of the pub's terms you accept, for a first start
 //	ACKBAR_MODERATOR_TOKEN  the one the pub has, for the moderator (secret)
-//	ACKBAR_RULES            the moderator's rulebook, instead of the sample
+//	ACKBAR_RULES            the moderator's rulebook file, instead of the sample
+//	ACKBAR_RULES_JSON       or the rulebook itself
 //	ACKBAR_EVERY            how often the moderator looks for reports, 30s
 //	ACKBAR_BUGS_REPO        owner/name of the repository for bug reports only
 //	ACKBAR_BUGS_TOKEN       its token, with the right to issues there and no other (secret)
@@ -35,8 +38,8 @@
 // the operator can run it on their pub. Try any of them on your own machine
 // against cmd/devpub, apart from the moderator, which needs a real pub.
 //
-// A model gets no tools, and none of these settings. See kit/model.go for how
-// it is run.
+// A model gets no tools, and none of these settings. See kit/model.go and
+// kit/api.go for how it is asked.
 package main
 
 import (
@@ -71,7 +74,11 @@ const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|bu
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
+	err := secretFiles("/run/secrets")
+	if err == nil {
+		err = run(ctx, os.Args[1:], slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -86,7 +93,7 @@ func env(name, otherwise string) string {
 
 type settings struct {
 	url, dir string
-	model    *kit.CLI
+	model    kit.Model
 	every    time.Duration
 }
 
@@ -109,8 +116,13 @@ func read(name string) (s settings, err error) {
 	if name == "moderator" {
 		model = "sonnet"
 	}
-	s.model = &kit.CLI{Name: env("ACKBAR_MODEL", model), Command: strings.Fields(os.Getenv("ACKBAR_MODEL_COMMAND")),
-		Budget: &kit.Budget{File: filepath.Join(s.dir, name+"-spend.json"), PerDay: usd}}
+	budget := &kit.Budget{File: filepath.Join(s.dir, name+"-spend.json"), PerDay: usd}
+	model = env("ACKBAR_MODEL", model)
+	if command := strings.Fields(os.Getenv("ACKBAR_MODEL_COMMAND")); len(command) > 0 || os.Getenv("ANTHROPIC_API_KEY") == "" {
+		s.model = &kit.CLI{Name: model, Command: command, Budget: budget}
+	} else {
+		s.model = &kit.API{Name: model, Budget: budget}
+	}
 	return s, nil
 }
 
@@ -132,7 +144,7 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 	seat := kit.Seat{URL: s.url, Dir: s.dir, Invite: os.Getenv("ACKBAR_INVITE"), Terms: os.Getenv("ACKBAR_ACCEPT_TERMS"),
-		Unmarked: s.every, Log: log}
+		Unmarked: s.every, Log: log, Saved: []byte(os.Getenv("ACKBAR_ACCOUNT"))}
 	var tend func(context.Context) error
 	switch args[0] {
 	case "moderator":
@@ -248,16 +260,14 @@ func moderate(ctx context.Context, s settings, log *slog.Logger) error {
 		return errors.New("set ACKBAR_MODERATOR_TOKEN to the one the pub has")
 	}
 	m := &moderator.Moderator{URL: s.url, Token: token, Model: s.model, Log: log}
-	if file := os.Getenv("ACKBAR_RULES"); file != "" {
-		data, err := os.ReadFile(file)
-		if err == nil {
-			m.Rules, err = moderator.Parse(data)
-		}
-		if err != nil {
-			return fmt.Errorf("ACKBAR_RULES: %w", err)
-		}
+	rules, err := rulebook()
+	if err != nil {
+		return err
+	}
+	if rules != nil {
+		m.Rules = rules
 	} else {
-		log.Warn("using the sample rulebook, which is public: write your own and set ACKBAR_RULES")
+		log.Warn("using the sample rulebook, which is public: write your own and set ACKBAR_RULES or ACKBAR_RULES_JSON")
 	}
 	log.Info("moderating", "pub", s.url)
 	for {
@@ -270,6 +280,26 @@ func moderate(ctx context.Context, s settings, log *slog.Logger) error {
 		case <-time.After(s.every):
 		}
 	}
+}
+
+// rulebook reads the moderator's own, or nil where it has none.
+func rulebook() (*moderator.Rulebook, error) {
+	name, data := "ACKBAR_RULES_JSON", []byte(os.Getenv("ACKBAR_RULES_JSON"))
+	if file := os.Getenv("ACKBAR_RULES"); file != "" {
+		var err error
+		if data, err = os.ReadFile(file); err != nil {
+			return nil, fmt.Errorf("ACKBAR_RULES: %w", err)
+		}
+		name = "ACKBAR_RULES"
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	rules, err := moderator.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return rules, nil
 }
 
 // alerter tells us of something, or is nil when there's nowhere to say it.

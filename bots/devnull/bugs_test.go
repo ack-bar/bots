@@ -171,6 +171,20 @@ func (t *tracker) Fixed(_ context.Context, issue int) (bool, error) {
 	return t.fixed[issue], nil
 }
 
+func (t *tracker) Filed(context.Context) ([]Bug, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.down {
+		return nil, errors.New("down")
+	}
+	var all []Bug
+	for i, b := range t.issues {
+		b.Issue, b.State = i+1, bugFiled
+		all = append(all, b)
+	}
+	return all, nil
+}
+
 func (t *tracker) all() []Bug {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -445,5 +459,72 @@ func TestGitHub(t *testing.T) {
 	}
 	if _, err := g.Fixed(t.Context(), 9); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Error(err)
+	}
+}
+
+func TestRestoreAfterTheDiskIsGone(t *testing.T) {
+	tr := &tracker{down: true, issues: []Bug{{N: 7, Title: "later"}, {N: 4, Title: "earlier"}}}
+	bugs := &Bugs{File: filepath.Join(t.TempDir(), "bugs.json")}
+	if bugs.Restore(t.Context(), tr) == nil {
+		t.Fatal("the tracker is down")
+	}
+	tr.down = false
+	if err := bugs.Restore(t.Context(), tr); err != nil {
+		t.Fatal(err)
+	}
+	all, err := bugs.List()
+	if err != nil || len(all) != 2 || all[0].N != 4 || all[1].N != 7 || all[1].Issue != 1 {
+		t.Fatal(all, err)
+	}
+	bugs.change(func(f *bugFile) error {
+		if f.Last != 7 {
+			t.Error("the next one would be", f.Last+1)
+		}
+		return nil
+	})
+	// A file that's there is left alone.
+	tr.issues = append(tr.issues, Bug{N: 9})
+	if err := bugs.Restore(t.Context(), tr); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := bugs.List(); len(all) != 2 {
+		t.Error(all)
+	}
+}
+
+func TestGitHubReadsBackWhatItFiled(t *testing.T) {
+	filed := Bug{N: 3, Title: "Join fails", Area: "joining", Happened: "It failed\ntwice", Expected: "A seat", Steps: "Join", Severity: "low", Count: 2}
+	type issue struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		State  string `json:"state"`
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var page []issue
+		switch r.URL.Query().Get("page") {
+		case "1":
+			// A full page, so that the next one is asked for.
+			page = []issue{{1, "B-3 Join fails", strings.ReplaceAll(issueText(filed), "\n", "\r\n"), "open"}, {2, "B-5 Old one", "rewritten by hand", "closed"}}
+			for i := len(page); i < 100; i++ {
+				page = append(page, issue{Number: 100 + i, Title: "Not ours"})
+			}
+		case "2":
+			page = []issue{{200, "B-8 Newest", "", "open"}}
+		}
+		json.NewEncoder(w).Encode(page)
+	}))
+	defer s.Close()
+	all, err := (&GitHub{API: s.URL, Repo: "o/bugs", Token: "tok"}).Filed(t.Context())
+	if err != nil || len(all) != 3 {
+		t.Fatal(all, err)
+	}
+	want := filed
+	want.Issue, want.State = 1, bugFiled
+	if all[0] != want {
+		t.Errorf("%+v", all[0])
+	}
+	if all[1].N != 5 || all[1].State != bugFixed || all[1].Count != 1 || all[1].Severity != "unknown" || all[2].N != 8 {
+		t.Errorf("%+v", all[1:])
 	}
 }

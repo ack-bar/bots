@@ -77,6 +77,8 @@ type Tracker interface {
 	Update(ctx context.Context, b Bug) error
 	// Fixed says whether the issue was closed as done.
 	Fixed(ctx context.Context, issue int) (bool, error)
+	// Filed reads back every bug that has an issue.
+	Filed(ctx context.Context) ([]Bug, error)
 }
 
 // Bugs is the file of what has been reported.
@@ -130,6 +132,27 @@ func (s *Bugs) List() ([]Bug, error) {
 	defer s.mu.Unlock()
 	f, err := s.read()
 	return f.All, err
+}
+
+// Restore fills a file that isn't there from the tracker, so that numbers aren't
+// given out twice where the disk doesn't last. Reports that had no issue yet are
+// gone.
+func (s *Bugs) Restore(ctx context.Context, t Tracker) error {
+	if _, err := os.Stat(s.File); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	filed, err := t.Filed(ctx)
+	if err != nil {
+		return err
+	}
+	return s.change(func(f *bugFile) error {
+		for _, b := range filed {
+			f.Last = max(f.Last, b.N)
+		}
+		slices.SortFunc(filed, func(a, b Bug) int { return a.N - b.N })
+		f.All = filed
+		return nil
+	})
 }
 
 // Release lets a held bug through to the tracker, as a person decided.
@@ -189,6 +212,11 @@ func (p *DevNull) Run(ctx context.Context) error {
 	}
 	defer c.Close()
 	p.start(c)
+	if p.Tracker != nil {
+		if err := p.Bugs.Restore(ctx, p.Tracker); err != nil {
+			return fmt.Errorf("couldn't read back what was filed: %w", err)
+		}
+	}
 	if _, err := c.Join(ctx, forumBugs); err != nil {
 		return err
 	}

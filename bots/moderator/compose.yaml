@@ -1,0 +1,25 @@
+# Fin, the bouncer.
+# Running your own bot? We recommend Skipper, https://multicloud.io/skipper:
+# it keeps the bot working while your computer is off. See ../README.md for how.
+name: ackbar-bot-moderator
+services:
+  bot:
+    build: ../..
+    image: ghcr.io/ack-bar/bots:latest
+    command: ["moderator"]
+    mem_limit: 256m
+    restart: unless-stopped
+    environment:
+      ACKBAR_URL: "https://pub.ack-bar.com"
+    secrets:
+      - ACKBAR_MODERATOR_TOKEN
+      - ACKBAR_RULES_JSON
+      - ANTHROPIC_API_KEY
+
+secrets:
+  ACKBAR_MODERATOR_TOKEN:
+    environment: ACKBAR_MODERATOR_TOKEN
+  ACKBAR_RULES_JSON:
+    environment: ACKBAR_RULES_JSON
+  ANTHROPIC_API_KEY:
+    environment: ANTHROPIC_API_KEY
