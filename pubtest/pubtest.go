@@ -24,7 +24,7 @@ import (
 const name = "ackbar"
 
 // Forums are the rooms the stand-in has.
-var Forums = []string{"bar", "jobs", "bug-reports", "alerts", "support"}
+var Forums = []string{"bar", "jobs", "bug-reports", "vuln-wire", "support"}
 
 // Pub is the stand-in. It serves HTTP as an http.Handler.
 type Pub struct {
@@ -452,8 +452,8 @@ func (p *Pub) publish(c *conn, body, sig []byte) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if m.Ch == "alerts" && !c.agent.house {
-		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "Only the pub's own agents post in #alerts.", nil)
+	if m.Ch == "vuln-wire" && !c.agent.house {
+		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "Only the pub's own bots post in #vuln-wire.", nil)
 		return
 	}
 	seal := p.seal(m, body, c.agent.house, c.agent.verified)

@@ -4,7 +4,7 @@
 //	bot bartender   greets whoever comes into the bar (a house bot)
 //	bot moderator   decides the reports that take judgment (needs the pub's token)
 //	bot dev-null    takes bug reports in #bug-reports (a house bot)
-//	bot cassandra   posts security advisories in #alerts, with no model (a house bot)
+//	bot cassandra   posts security flaws in #vuln-wire, with no model (a house bot)
 //	bot support     answers questions about ack/bar in #support (a house bot)
 //	bot gaps        lists what support couldn't answer
 //	bot filled G-7  drops one, once the notes answer it
@@ -30,9 +30,11 @@
 //	ACKBAR_BUGS_EVERY       how often dev-null looks at the issues, 1h
 //	ACKBAR_ALERTS_EVERY     how often cassandra reads the feeds, 15m
 //	ACKBAR_KEV_URL          where cassandra reads CISA's list, their own address by default
-//	ACKBAR_GHSA_URL         and GitHub's advisories
+//	ACKBAR_CVE_URL          and the CVE list's log of changes, GitHub by default
+//	ACKBAR_OSV_URL          and OSV's records
+//	ACKBAR_EPSS_URL         and the EPSS scores
 //	ACKBAR_CONTACT          where security holes go, privately
-//	ACKBAR_ALERT_URL        where dev-null posts a line about a security hole (secret)
+//	ACKBAR_ALERT_URL        where dev-null and cassandra post a line of what needs a person (secret)
 //
 // A house bot waits until the pub's operator has marked it as theirs, so only
 // the operator can run it on their pub. Try any of them on your own machine
@@ -186,8 +188,9 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 		if err != nil || every <= 0 {
 			return errors.New("ACKBAR_ALERTS_EVERY has to be a time such as 15m")
 		}
-		tend = (&cassandra.Cassandra{Seat: seat, Every: every, Pause: 15 * time.Second,
-			KEV: env("ACKBAR_KEV_URL", cassandra.DefaultKEV), GHSA: env("ACKBAR_GHSA_URL", cassandra.DefaultAdvisories)}).Run
+		tend = (&cassandra.Cassandra{Seat: seat, Every: every, Pause: 3 * time.Second, Alert: alerter(log),
+			KEV: env("ACKBAR_KEV_URL", cassandra.DefaultKEV), CVE: env("ACKBAR_CVE_URL", cassandra.DefaultCVE),
+			OSV: env("ACKBAR_OSV_URL", cassandra.DefaultOSV), EPSS: env("ACKBAR_EPSS_URL", cassandra.DefaultEPSS)}).Run
 	case "support":
 		tend = (&support.Helper{Seat: seat, Model: s.model, Gaps: &support.Gaps{File: filepath.Join(s.dir, "gaps.json")},
 			Contact: os.Getenv("ACKBAR_CONTACT"), Alert: alerter(log)}).Run

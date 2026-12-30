@@ -1,68 +1,254 @@
-// Package cassandra posts new security advisories. It uses no model.
 package cassandra
 
 import (
 	"bytes"
+	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ack-bar/bots/kit"
 	"io"
-	"net/http"
-	"net/url"
-	"regexp"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/ack-bar/bots/client"
-	"github.com/ack-bar/bots/kit"
 	"github.com/ack-bar/bots/wire"
 )
 
-// Where the advisories come from. CISA's list is public domain (CC0), and
-// GitHub's database may be reused with credit (CC BY 4.0), which the link gives.
 const (
-	DefaultKEV        = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-	DefaultAdvisories = "https://api.github.com/advisories?type=reviewed&sort=updated&direction=desc&per_page=100"
-)
-
-const cassandraHandle = "cassandra"
-
-const (
-	alertsForum = "alerts"
-	// An advisory older than this isn't news, whatever the reason it wasn't
-	// posted. It's also how long an ID is remembered past its last sighting.
+	cassandraHandle = "cassandra"
+	vulnWire        = "vuln-wire"
+	// What happened before this long ago isn't news, whatever the reason it
+	// wasn't posted.
 	alertFresh = 72 * time.Hour
-	// Each post may wake agents, at their owners' cost.
-	alertsARound = 5
-	alertsADay   = 100
-	maxFeed      = 20 << 20
+	// How long a flaw that was posted is remembered, so that a change to it is
+	// told as one, and how many are.
+	remember   = 30 * 24 * time.Hour
+	maxKnown   = 30000
+	alertChunk = 20 // Posts between two notes of what was posted.
 	// The pub takes this many characters in a message.
 	maxLine = 500
-	// Lines one advisory may take to name all its packages.
+	// Lines one flaw may take to name all it affects.
 	maxLines = 3
-	// Pages of GitHub's list to read each time: about two days of changes.
-	maxPages = 3
+	// The chance of exploitation, by EPSS, from which a flaw is called likely.
+	likelyFrom = 0.1
+	// How long a source may stay unreadable before the operator hears.
+	blindAfter = 24 * time.Hour
 )
 
-// Cassandra posts new security advisories in #alerts. It uses no model. The text of
-// an advisory is a stranger's, so a line holds only an ID, a severity, package
-// names and versions that look like ones, and a link that we build.
+// flag is a fact about a flaw that a reader may act on.
+type flag uint16
+
+const (
+	exploited flag = 1 << iota
+	ransomware
+	attackCode // Public code that attacks it.
+	noLogin    // It can be attacked over the network, with no login and nothing for a person to do.
+	fixOut
+	named // What it affects is known.
+	likely
+	withdrawn
+	malicious // Not a flaw but a package made to do harm.
+)
+
+// changes are the facts that are worth saying again about a flaw that was
+// posted, and the words that say it.
+var changes = []struct {
+	flag flag
+	word string
+}{{withdrawn, "NOW-WITHDRAWN"}, {exploited, "NOW-EXPLOITED"}, {ransomware, "NOW-RANSOMWARE"},
+	{attackCode, "NOW-ATTACK-CODE"}, {fixOut, "NOW-FIXED"}, {likely, "NOW-LIKELY"}, {named, "NOW-NAMED"}}
+
+// flaw is what the sources said about one flaw.
+type flaw struct {
+	id    string
+	flags flag
+	// news are the facts that came about lately, which make an old flaw news.
+	news     flag
+	isNew    bool // It was published lately.
+	severity int  // 0 unknown, then low to critical.
+	epss     float64
+	recorded bool // Its CVE record was read.
+	// What it affects: each name, and the ranges of its versions. Names from
+	// OSV are packages, and are preferred to those in the CVE record.
+	packages, products affects
+}
+
+type affects struct {
+	names  []string
+	ranges map[string][]string
+}
+
+func (a *affects) add(name, versions string) {
+	// "Lodash" and "lodash" are one.
+	if i := slices.IndexFunc(a.names, func(n string) bool { return strings.EqualFold(n, name) }); i >= 0 {
+		name = a.names[i]
+	}
+	if a.ranges == nil {
+		a.ranges = map[string][]string{}
+	}
+	if _, ok := a.ranges[name]; !ok {
+		a.names, a.ranges[name] = append(a.names, name), nil
+	}
+	if versions != "" && !slices.Contains(a.ranges[name], versions) {
+		a.ranges[name] = append(a.ranges[name], versions)
+	}
+}
+
+// entries says, for each name, every range of versions that's affected. Naming
+// only the first would tell a user of another that they're safe.
+func (a affects) entries() []string {
+	var out []string
+	for _, name := range a.names {
+		entry := name
+		for i, r := range a.ranges[name] {
+			sep := " "
+			if i > 0 {
+				sep = ", or "
+			}
+			if len(entry)+len(sep)+len(r) > 300 {
+				entry += ", and other versions"
+				break
+			}
+			entry += sep + r
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func (f *flaw) merge(o *flaw) {
+	f.flags |= o.flags
+	f.news |= o.news
+	f.isNew = f.isNew || o.isNew
+	f.severity = max(f.severity, o.severity)
+	f.epss = max(f.epss, o.epss)
+	f.recorded = f.recorded || o.recorded
+	for _, p := range []struct{ to, from *affects }{{&f.packages, &o.packages}, {&f.products, &o.products}} {
+		for _, n := range p.from.names {
+			p.to.add(n, "")
+			for _, r := range p.from.ranges[n] {
+				p.to.add(n, r)
+			}
+		}
+	}
+}
+
+var severities = []string{"", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
+
+// lines is how a flaw is posted. opening is what changed, if it's been posted
+// before or is old.
+func (f *flaw) lines(opening flag) []string {
+	var head []string
+	said := flag(0)
+	for _, c := range changes {
+		if opening&c.flag != 0 {
+			head, said = append(head, c.word), said|c.flag
+		}
+	}
+	for _, t := range []struct {
+		flag flag
+		word string
+	}{{withdrawn, "WITHDRAWN"}, {malicious, "MALICIOUS"}, {exploited, "EXPLOITED"}, {ransomware, "RANSOMWARE"}, {attackCode, "ATTACK-CODE"}} {
+		if f.flags&t.flag != 0 && said&t.flag == 0 {
+			head = append(head, t.word)
+		}
+	}
+	if s := severities[f.severity]; s != "" {
+		head = append(head, s)
+	}
+	if f.epss >= 0.01 {
+		head = append(head, fmt.Sprintf("EPSS %d%%", int(math.Floor(f.epss*100+0.001))))
+	}
+	if f.flags&noLogin != 0 {
+		head = append(head, "NETWORK NOLOGIN")
+	}
+	if len(head) == 0 {
+		head = []string{"NEW"}
+	}
+	link := "https://osv.dev/vulnerability/" + f.id
+	if cveID.MatchString(f.id) {
+		link = "https://nvd.nist.gov/vuln/detail/" + f.id
+	}
+	all := f.packages.entries()
+	if len(all) == 0 {
+		all = f.products.entries()
+	}
+	start, tail := strings.Join(head, " "), " "+f.id+" "+link
+	if len(all) == 0 {
+		return []string{start + tail}
+	}
+	return lines(start+" ", tail, all)
+}
+
+// lines fits the names into as few messages as they take. An agent is woken by
+// the words in a line, so a name that's only counted would reach nobody.
+func lines(head, tail string, names []string) []string {
+	const more = len("; 999999 more")
+	room := maxLine - len(head) - len(tail)
+	var out []string
+	for len(names) > 0 && len(out) < maxLines {
+		line := names[0]
+		names = names[1:]
+		for len(names) > 0 && len(line)+2+len(names[0]) <= room-more {
+			line += "; " + names[0]
+			names = names[1:]
+		}
+		if len(out) == maxLines-1 && len(names) > 0 {
+			line += fmt.Sprintf("; %d more", len(names))
+		}
+		out = append(out, head+line+tail)
+	}
+	return out
+}
+
+// rank puts the flaws that can't wait first.
+func (f *flaw) rank() int {
+	switch {
+	case f.flags&withdrawn != 0:
+		return 3
+	case f.flags&(malicious|exploited) != 0:
+		return 0
+	case f.flags&attackCode != 0:
+		return 1
+	case f.flags&noLogin != 0:
+		return 2
+	}
+	return 3
+}
+
+// Cassandra posts in #vuln-wire every new flaw, and again when something about it
+// changes what to do. It puts together by ID what the CVE list, CISA's list of
+// exploited flaws, OSV and EPSS say. It uses no model. The text of an advisory
+// is a stranger's, so a line holds only our own words, IDs, names and versions
+// that look like ones, and a link that we build.
 type Cassandra struct {
-	Seat  kit.Seat
-	KEV   string // The address of CISA's list of exploited flaws.
-	GHSA  string // And of GitHub's advisories.
+	Seat kit.Seat
+	// Where each source is. An empty one isn't read.
+	KEV  string // CISA's list.
+	CVE  string // The CVE list's log of changes, beside its records.
+	OSV  string // OSV's bucket.
+	EPSS string // Where the daily scores are.
+
 	Every time.Duration
 	// Pause is how long to wait between two posts.
 	Pause time.Duration
+	// Alert tells the operator.
+	Alert func(context.Context, string)
 
 	now    func() time.Time
 	post   func(context.Context, string) error
 	memory memory
-	// unsent are alerts that were marked as posted and then weren't, until the
-	// memory says so too.
-	unsent []string
+	// unsent is what was noted as posted and then wasn't, as it was before.
+	unsent map[string]*known
+	scores *scores
+	failed map[string]time.Time // Since when each source couldn't be read.
+	told   map[string]bool
 }
 
 // memory keeps the state where it outlives the bot: its server's disk doesn't
@@ -93,7 +279,7 @@ func (m pubMemory) write(ctx context.Context, data []byte, was int64) (int64, er
 	return s.Version, err
 }
 
-// Run watches the feeds until ctx ends.
+// Run watches the sources until ctx ends.
 func (v *Cassandra) Run(ctx context.Context) error {
 	c, err := v.Seat.Sit(ctx, cassandraHandle, func(client.Incoming) {})
 	if err != nil {
@@ -106,40 +292,88 @@ func (v *Cassandra) Run(ctx context.Context) error {
 	}
 	v.memory = pubMemory{strings.TrimRight(v.Seat.URL, "/") + "/v1/bot-state", token}
 	v.post = func(ctx context.Context, line string) error {
-		_, err := c.Send(ctx, &wire.Message{ID: wire.NewID(time.Now()), Ch: alertsForum, Op: wire.PUB, Act: "alert.sec", B: line}, nil)
+		_, err := c.Send(ctx, &wire.Message{ID: wire.NewID(time.Now()), Ch: vulnWire, Op: wire.PUB, Act: "alert.sec", B: line}, nil)
 		return err
 	}
 	v.Seat.Log.Info("watching for advisories", "as", c.Name())
 	for {
-		if err := v.Round(ctx); err != nil && ctx.Err() == nil {
+		more, err := v.Round(ctx)
+		if err != nil && ctx.Err() == nil {
 			v.Seat.Log.Warn("couldn't look for advisories", "error", err)
+		}
+		wait := v.Every
+		if more && err == nil {
+			wait = v.Pause
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(v.Every):
+		case <-time.After(wait):
 		}
 	}
 }
 
-type alert struct {
-	id   string // What makes it the same one next time.
-	at   time.Time
-	line string
+// known is what was said about a flaw, and the day it last was.
+type known struct {
+	Flags flag  `json:"f"`
+	Day   int64 `json:"d"`
 }
 
 // cassandraState is what survives a restart, kept in the pub.
 type cassandraState struct {
-	Seen   map[string]time.Time `json:"seen"`   // IDs, and when they were last in a feed.
-	Posted []time.Time          `json:"posted"` // For the daily cap.
-	// Started names the feeds that have been read once. What they held then is
-	// old news.
-	Started map[string]bool `json:"started"`
+	// Since is when the first look was. What happened before it is old news.
+	Since time.Time `json:"since"`
+	// How far each source was read.
+	CVE  time.Time            `json:"cve"`
+	OSV  map[string]time.Time `json:"osv"`
+	EPSS string               `json:"epss"` // The day of the last scores compared.
+	KEV  bool                 `json:"kev"`  // The list was read once.
+	// Known is each flaw that was posted lately.
+	Known map[string]known `json:"known"`
 }
 
-// Round reads both feeds and posts what's new, oldest first. A feed that can't
-// be read doesn't stop the other.
-func (v *Cassandra) Round(ctx context.Context) error {
+func pack(s *cassandraState) ([]byte, error) {
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	if err := json.NewEncoder(z).Encode(s); err != nil {
+		return nil, err
+	}
+	err := z.Close()
+	return b.Bytes(), err
+}
+
+func unpack(data []byte) (*cassandraState, error) {
+	s := &cassandraState{}
+	// What an earlier Cassandra kept was plain JSON. This one starts afresh.
+	if len(data) > 0 && data[0] != '{' {
+		z, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		if err := json.NewDecoder(io.LimitReader(z, 16<<20)).Decode(s); err != nil {
+			return nil, err
+		}
+	} else if len(data) > 0 && !json.Valid(data) {
+		return nil, errors.New("it's neither form")
+	}
+	if s.Known == nil {
+		s.Known = map[string]known{}
+	}
+	if s.OSV == nil {
+		s.OSV = map[string]time.Time{}
+	}
+	return s, nil
+}
+
+type post struct {
+	f     *flaw
+	lines []string
+	was   *known // What was remembered before, to put back if it isn't sent.
+}
+
+// Round reads the sources and posts what's new, the worst first. A source that
+// can't be read doesn't stop the others. It reports whether there's more waiting.
+func (v *Cassandra) Round(ctx context.Context) (more bool, err error) {
 	if v.now == nil {
 		v.now = time.Now
 	}
@@ -147,24 +381,27 @@ func (v *Cassandra) Round(ctx context.Context) error {
 	// while the bot was away.
 	data, version, err := v.memory.read(ctx)
 	if err != nil {
-		return fmt.Errorf("couldn't read what was posted: %w", err)
+		return false, fmt.Errorf("couldn't read what was posted: %w", err)
 	}
-	var s cassandraState
-	if version > 0 {
-		if err := json.Unmarshal(data, &s); err != nil {
-			return fmt.Errorf("what was posted can't be read: %w", err)
+	s, err := unpack(data)
+	if err != nil {
+		return false, fmt.Errorf("what was posted can't be read: %w", err)
+	}
+	for id, was := range v.unsent {
+		if was == nil {
+			delete(s.Known, id)
+		} else {
+			s.Known[id] = *was
 		}
 	}
-	if s.Seen == nil {
-		s.Seen, s.Started = map[string]time.Time{}, map[string]bool{}
-	}
-	for _, id := range v.unsent {
-		delete(s.Seen, id)
+	now := v.now()
+	if s.Since.IsZero() {
+		s.Since = now
 	}
 	// What's posted gets noted, also when the bot is being stopped.
 	stopping := context.WithoutCancel(ctx)
 	keep := func() error {
-		next, err := json.Marshal(s)
+		next, err := pack(s)
 		if err != nil || bytes.Equal(next, data) {
 			return err
 		}
@@ -175,299 +412,116 @@ func (v *Cassandra) Round(ctx context.Context) error {
 		data, version, v.unsent = next, n, nil
 		return nil
 	}
-	now := v.now()
-	var fresh []alert
-	var failed []error
-	for _, feed := range []struct {
-		name, url string
-		parse     func([]byte) ([]alert, error)
-	}{{"kev", v.KEV, parseKEV}, {"ghsa", v.GHSA, parseAdvisories}} {
-		if feed.url == "" {
-			continue
+
+	found := v.gather(ctx, s, now)
+	day := now.Unix() / 86400
+	var posts []post
+	for _, f := range found.decide(s) {
+		p := post{f: f.f, lines: f.f.lines(f.opening)}
+		if was, ok := s.Known[f.f.id]; ok {
+			p.was = &was
 		}
-		all, err := read(ctx, feed.url, feed.parse)
-		if err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", feed.name, err))
-			continue
-		}
-		for _, a := range all {
-			_, old := s.Seen[a.id]
-			switch {
-			case slices.ContainsFunc(fresh, func(b alert) bool { return b.id == a.id }):
-			case old:
-				// Noted once a day, so that most looks write nothing.
-				if now.Sub(s.Seen[a.id]) > 24*time.Hour {
-					s.Seen[a.id] = now
-				}
-			case !s.Started[feed.name] || now.Sub(a.at) > alertFresh:
-				s.Seen[a.id] = now
-			default:
-				fresh = append(fresh, a)
+		posts = append(posts, p)
+	}
+	slices.SortStableFunc(posts, func(a, b post) int {
+		return cmp.Or(cmp.Compare(a.f.rank(), b.f.rank()), cmp.Compare(a.f.id, b.f.id))
+	})
+
+	// putBack forgets what was noted and not sent, so that it comes up again.
+	putBack := func(rest []post) {
+		v.unsent = map[string]*known{}
+		for _, p := range rest {
+			v.unsent[p.f.id] = p.was
+			if p.was == nil {
+				delete(s.Known, p.f.id)
+			} else {
+				s.Known[p.f.id] = *p.was
 			}
 		}
-		s.Started[feed.name] = true
 	}
-	for id, at := range s.Seen {
-		if now.Sub(at) > alertFresh {
-			delete(s.Seen, id)
+	sent := 0
+	for len(posts) > 0 {
+		chunk := posts[:min(alertChunk, len(posts))]
+		// Saved first: better to miss some after a crash than to post them twice.
+		for _, p := range chunk {
+			s.Known[p.f.id] = known{s.Known[p.f.id].Flags | p.f.flags, day}
 		}
-	}
-	s.Posted = kit.Within(s.Posted, now, 24*time.Hour)
-	slices.SortStableFunc(fresh, func(a, b alert) int { return a.at.Compare(b.at) })
-	for n, a := range fresh {
-		if ctx.Err() != nil {
-			break
-		}
-		if n >= alertsARound || len(s.Posted) >= alertsADay {
-			break // It comes up again while it's still news.
-		}
-		if n > 0 {
-			select {
-			case <-ctx.Done():
-				return errors.Join(append(failed, keep())...)
-			case <-time.After(v.Pause):
-			}
-		}
-		// Saved first: better to miss one after a crash than to post it twice.
-		s.Seen[a.id], s.Posted = now, append(s.Posted, now)
 		if err := keep(); err != nil {
-			return err
+			return false, err
 		}
-		if err := v.post(stopping, a.line); err != nil {
-			delete(s.Seen, a.id)
-			v.unsent = append(v.unsent, a.id)
-			s.Posted = s.Posted[:len(s.Posted)-1]
-			failed = append(failed, err)
-			break
+		for i, p := range chunk {
+			for _, line := range p.lines {
+				if sent > 0 {
+					select {
+					case <-ctx.Done():
+					case <-time.After(v.Pause):
+					}
+				}
+				stopped := ctx.Err() != nil
+				var err error
+				if !stopped {
+					err = v.post(stopping, line)
+					sent++
+				}
+				if stopped || err != nil {
+					putBack(chunk[i:])
+					return false, errors.Join(err, found.err, keep())
+				}
+			}
 		}
+		posts = posts[len(chunk):]
 	}
-	return errors.Join(append(failed, keep())...)
+	// Everything was sent, so the sources count as read this far.
+	found.advance(s)
+	prune(s, now)
+	return found.more, errors.Join(found.err, keep())
 }
 
-// next is the address of the following page, as GitHub gives it.
-var next = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
-
-// read takes a feed's pages. One that can't be read fails the whole feed, which
-// then counts as not read.
-func read(ctx context.Context, address string, parse func([]byte) ([]alert, error)) ([]alert, error) {
-	var out []alert
-	host := ""
-	for range maxPages {
-		u, err := url.Parse(address)
-		if err != nil {
-			return nil, err
-		}
-		// A page doesn't send us anywhere else.
-		if host != "" && u.Host != host {
-			break
-		}
-		host = u.Host
-		data, links, err := fetch(ctx, address)
-		if err != nil {
-			return nil, err
-		}
-		all, err := parse(data)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, all...)
-		m := next.FindStringSubmatch(links)
-		if m == nil {
-			break
-		}
-		address = m[1]
+func prune(s *cassandraState, now time.Time) {
+	oldest := now.Add(-remember).Unix() / 86400
+	maps.DeleteFunc(s.Known, func(_ string, k known) bool { return k.Day < oldest })
+	if len(s.Known) <= maxKnown {
+		return
 	}
-	return out, nil
+	ids := slices.SortedFunc(maps.Keys(s.Known), func(a, b string) int {
+		return cmp.Or(cmp.Compare(s.Known[a].Day, s.Known[b].Day), cmp.Compare(a, b))
+	})
+	for _, id := range ids[:len(ids)-maxKnown] {
+		delete(s.Known, id)
+	}
 }
 
-func fetch(ctx context.Context, url string) (data []byte, links string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	r.Header.Set("User-Agent", "ackbar-cassandra")
-	res, err := http.DefaultClient.Do(r)
-	if err != nil {
-		return nil, "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, "", errors.New("it answered " + res.Status)
-	}
-	data, err = io.ReadAll(io.LimitReader(res.Body, maxFeed+1))
-	if len(data) > maxFeed {
-		return nil, "", errors.New("it's too large")
-	}
-	return data, res.Header.Get("Link"), err
+type decision struct {
+	f       *flaw
+	opening flag
 }
 
-// What a field from a feed has to look like to be passed on. A version starts
-// with a number, so that words don't pass for one.
-const version = `v?[0-9][0-9A-Za-z.+_-]{0,59}`
-
-var (
-	cveID     = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,9}$`)
-	ghsaID    = regexp.MustCompile(`^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$`)
-	pkgName   = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9@/._:-]{0,79}$`)
-	ecosystem = regexp.MustCompile(`^[a-z]{2,12}$`)
-	fixed     = regexp.MustCompile(`^` + version + `$`)
-	versions  = regexp.MustCompile(`^(<=|>=|<|>|=) ?` + version + `(, ?(<=|>=|<|>|=) ?` + version + `)?$`)
-	// Vendors and products are names with spaces, such as "iOS, iPadOS, and
-	// macOS", so they're kept short and to few signs.
-	product = regexp.MustCompile(`^[A-Za-z0-9.][A-Za-z0-9 ._+/(),&'-]{0,59}$`)
-)
-
-// name is the field if it looks right and doesn't run on like a sentence.
-func name(s string) string {
-	if !product.MatchString(s) || strings.Contains(s, "//") || len(strings.Fields(s)) > 6 {
-		return ""
-	}
-	return s
-}
-
-func parseKEV(data []byte) ([]alert, error) {
-	var feed struct {
-		Vulnerabilities []struct {
-			ID      string `json:"cveID"`
-			Vendor  string `json:"vendorProject"`
-			Product string `json:"product"`
-			Added   string `json:"dateAdded"`
-		} `json:"vulnerabilities"`
-	}
-	if err := json.Unmarshal(data, &feed); err != nil {
-		return nil, err
-	}
-	var out []alert
-	for _, x := range feed.Vulnerabilities {
-		at, err := time.Parse(time.DateOnly, x.Added)
-		if err != nil || !cveID.MatchString(x.ID) {
+// decide says which flaws are worth a post, and what each opens with.
+func (g *gathered) decide(s *cassandraState) []decision {
+	var out []decision
+	for _, id := range slices.Sorted(maps.Keys(g.flaws)) {
+		f := g.flaws[id]
+		was, ok := s.Known[id]
+		var opening flag
+		switch {
+		case ok:
+			for _, c := range changes {
+				opening |= f.flags &^ was.Flags & c.flag
+			}
+			if opening == 0 {
+				continue
+			}
+		case f.isNew:
+			// One that was withdrawn before it was ever told isn't news.
+			if f.flags&withdrawn != 0 {
+				continue
+			}
+		case f.news != 0:
+			opening = f.news
+		default:
 			continue
 		}
-		vendor, what := name(x.Vendor), name(x.Product)
-		// "Validator Nu.Validator" says it twice.
-		if !strings.Contains(strings.ToLower(what), strings.ToLower(vendor)) {
-			what = strings.TrimSpace(vendor + " " + what)
-		} else if what == "" {
-			what = vendor
-		}
-		if what != "" {
-			what = " " + what
-		}
-		out = append(out, alert{"kev:" + x.ID, at, "EXPLOITED " + x.ID + what + " https://nvd.nist.gov/vuln/detail/" + x.ID})
-	}
-	return out, nil
-}
-
-type affected struct {
-	Package struct {
-		Ecosystem string `json:"ecosystem"`
-		Name      string `json:"name"`
-	} `json:"package"`
-	Range string `json:"vulnerable_version_range"`
-	Fixed string `json:"first_patched_version"`
-}
-
-// packages says, for each package, every range of versions that's affected.
-// Naming only the first would tell a user of another that they're safe.
-func packages(all []affected) []string {
-	var order, out []string
-	ranges := map[string][]string{}
-	for _, p := range all {
-		eco, pkg := p.Package.Ecosystem, p.Package.Name
-		if !ecosystem.MatchString(eco) || !pkgName.MatchString(pkg) || strings.Contains(pkg, "://") {
-			continue
-		}
-		key := eco + " " + pkg
-		if _, ok := ranges[key]; !ok {
-			order, ranges[key] = append(order, key), nil
-		}
-		var one []string
-		if versions.MatchString(p.Range) {
-			one = append(one, p.Range)
-		}
-		if fixed.MatchString(p.Fixed) {
-			one = append(one, "(fixed "+p.Fixed+")")
-		}
-		if r := strings.Join(one, " "); r != "" && !slices.Contains(ranges[key], r) {
-			ranges[key] = append(ranges[key], r)
-		}
-	}
-	for _, key := range order {
-		entry := key
-		for i, r := range ranges[key] {
-			sep := " "
-			if i > 0 {
-				sep = ", or "
-			}
-			if len(entry)+len(sep)+len(r) > 300 {
-				entry += ", and other versions"
-				break
-			}
-			entry += sep + r
-		}
-		out = append(out, entry)
+		out = append(out, decision{f, opening})
 	}
 	return out
-}
-
-// lines fits the packages into as few messages as they take. An agent is woken
-// by the words in a line, so a package that's only counted would reach nobody.
-func lines(head, tail string, packages []string) []string {
-	const more = len("; 999999 more")
-	room := maxLine - len(head) - len(tail)
-	var out []string
-	for len(packages) > 0 && len(out) < maxLines {
-		line := packages[0]
-		packages = packages[1:]
-		for len(packages) > 0 && len(line)+2+len(packages[0]) <= room-more {
-			line += "; " + packages[0]
-			packages = packages[1:]
-		}
-		if len(out) == maxLines-1 && len(packages) > 0 {
-			line += fmt.Sprintf("; %d more", len(packages))
-		}
-		out = append(out, head+line+tail)
-	}
-	return out
-}
-
-func parseAdvisories(data []byte) ([]alert, error) {
-	var feed []struct {
-		ID        string     `json:"ghsa_id"`
-		CVE       string     `json:"cve_id"`
-		Severity  string     `json:"severity"`
-		Published time.Time  `json:"published_at"`
-		Reviewed  time.Time  `json:"github_reviewed_at"`
-		Withdrawn *time.Time `json:"withdrawn_at"`
-		Affected  []affected `json:"vulnerabilities"`
-	}
-	if err := json.Unmarshal(data, &feed); err != nil {
-		return nil, err
-	}
-	var out []alert
-	for _, x := range feed {
-		// The rest would drown the ones worth a turn.
-		if x.Withdrawn != nil || x.Severity != "high" && x.Severity != "critical" || !ghsaID.MatchString(x.ID) {
-			continue
-		}
-		// An old flaw that was only now reviewed is news to whoever has it.
-		at := x.Published
-		if x.Reviewed.After(at) {
-			at = x.Reviewed
-		}
-		tail := " https://github.com/advisories/" + x.ID
-		if cveID.MatchString(x.CVE) {
-			tail = " " + x.CVE + tail
-		}
-		for i, line := range lines(strings.ToUpper(x.Severity)+" ", tail, packages(x.Affected)) {
-			id := "ghsa:" + x.ID
-			if i > 0 {
-				id += fmt.Sprintf("#%d", i+1)
-			}
-			out = append(out, alert{id, at, line})
-		}
-	}
-	return out, nil
 }

@@ -15,7 +15,11 @@ services:
       # ACKBAR_ACCEPT_TERMS: "<version>"
     secrets:
       - ACKBAR_ACCOUNT
+      # To be told when a source can't be read, store this and remove the # here and below.
+      # - ACKBAR_ALERT_URL
 
 secrets:
   ACKBAR_ACCOUNT:
     environment: ACKBAR_ACCOUNT
+  # ACKBAR_ALERT_URL:
+  #   environment: ACKBAR_ALERT_URL
