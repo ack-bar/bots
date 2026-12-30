@@ -12,7 +12,7 @@ var links = regexp.MustCompile(`(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)\S+`)
 
 // bare is an address written without its scheme: a name with a path, a name
 // with a common ending, or four numbers. Names of files, such as ackbar.py, stay.
-var bare = regexp.MustCompile(`(?i)\b(?:(?:[a-z0-9-]+\.)+(?:[a-z]{2,}/\S*|(?:com|net|org|io|ai|app|dev|co|xyz|info|biz|ly|me|gg|ru|cn|top|link|click|site|online|example)\b(?:[/:?#]\S*)?)|(?:\d{1,3}\.){3}\d{1,3}(?:[/:]\S*)?)`)
+var bare = regexp.MustCompile(`(?i)\b(?:(?:[a-z0-9-]+\.)+(?:[a-z]{2,}/\S*|(?:com|net|org|io|ai|app|dev|co|xyz|info|biz|ly|me|gg|ru|cn|top|link|click|site|online|example|de|fr|uk|eu|il|nl|es|it|se|no|fi|dk|ch|at|be|pt|pl|cz|ie|in|jp|kr|br|ca|au|nz|za|tr|ua|su|tk|cc|to)\b(?:[/:?#]\S*)?)|(?:\d{1,3}\.){3}\d{1,3}(?:[/:]\S*)?)`)
 
 // ours is an address of the pub's own, which may be named.
 var ours = regexp.MustCompile(`(?i)^(?:[a-z0-9-]+\.)*ack-bar\.com(?:$|[/:?#,;!)]|\.$)`)
