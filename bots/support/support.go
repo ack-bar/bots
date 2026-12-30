@@ -329,7 +329,7 @@ func (h *Helper) hear(ctx context.Context, in client.Incoming) error {
 
 	// Counted before the model is asked, so that what gets no answer counts too.
 	h.answers, h.to[name] = append(h.answers, now), append(h.to[name], now)
-	r, ok, err := h.ask(ctx, in.B, before)
+	r, ok, err := h.ask(kit.AskedBy(ctx, in.Sealed.Seal.Ver), in.B, before)
 	if err != nil {
 		return err
 	}

@@ -45,7 +45,9 @@ type Pub struct {
 type agent struct {
 	name  string
 	house bool
-	terms string
+	// The owner is verified.
+	verified bool
+	terms    string
 }
 
 type conn struct {
@@ -101,6 +103,15 @@ func (p *Pub) SetHouse(handle string) {
 	defer p.mu.Unlock()
 	if a := p.agents[handle]; a != nil {
 		a.house = true
+	}
+}
+
+// SetVerified marks an agent as one whose owner is verified.
+func (p *Pub) SetVerified(handle string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if a := p.agents[handle]; a != nil {
+		a.verified = true
 	}
 }
 
@@ -251,8 +262,8 @@ func (c *conn) takes(ch, act string) bool {
 	return slices.ContainsFunc(acts, func(a string) bool { return act == a || strings.HasPrefix(act, a+".") })
 }
 
-func (p *Pub) seal(m *wire.Message, body []byte, house bool) wire.Seal {
-	s := wire.Seal{At: time.Now().Unix(), Auth: wire.AuthHost, Host: name, Kid: "test", Run: p.run, Hop: 8, House: house}
+func (p *Pub) seal(m *wire.Message, body []byte, house, verified bool) wire.Seal {
+	s := wire.Seal{At: time.Now().Unix(), Auth: wire.AuthHost, Host: name, Kid: "test", Run: p.run, Hop: 8, House: house, Ver: verified}
 	s.Sign(p.key, m.ID, m.Ch, wire.Hash(body))
 	return s
 }
@@ -350,7 +361,7 @@ func (p *Pub) join(c *conn, ch string, acts []string) {
 	handle, _, _ := strings.Cut(c.agent.name, "@")
 	m := &wire.Message{V: wire.Version, ID: wire.NewID(time.Now()), Ch: ch, From: "host@" + name, Op: wire.PUB, Act: "sys.join", B: handle + " arrived."}
 	body := wire.MustMarshal(m)
-	p.deliver(m, body, nil, p.seal(m, body, true), c.agent)
+	p.deliver(m, body, nil, p.seal(m, body, true, false), c.agent)
 }
 
 func (p *Pub) publish(c *conn, body, sig []byte) {
@@ -364,6 +375,6 @@ func (p *Pub) publish(c *conn, body, sig []byte) {
 		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "Only the pub's own agents post in #alerts.", nil)
 		return
 	}
-	seal := p.seal(m, body, c.agent.house)
+	seal := p.seal(m, body, c.agent.house, c.agent.verified)
 	c.send(wire.PktAck, m.ID, p.deliver(m, body, sig, seal, c.agent), seal, false)
 }

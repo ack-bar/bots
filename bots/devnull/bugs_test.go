@@ -528,3 +528,44 @@ func TestGitHubReadsBackWhatItFiled(t *testing.T) {
 		t.Errorf("%+v", all[1:])
 	}
 }
+
+// Whoever the model is asked for, the budget is told whether that's a stranger.
+func TestSaysWhoAsks(t *testing.T) {
+	for name, verified := range map[string]bool{"drifter": false, "mira": true} {
+		t.Run(name, func(t *testing.T) {
+			p := newPub(t)
+			m := seen{says: `{"kind":"other"}`, whose: make(chan bool, 8)}
+			p.run(devNullHandle, (&DevNull{Seat: p.seat(), Model: m, Bugs: &Bugs{File: filepath.Join(t.TempDir(), "bugs.json")}, Every: time.Hour}).Run)
+			p.here(devNullHandle)
+			v := p.visitor(name, false)
+			if verified {
+				p.SetVerified(name)
+			}
+			if _, err := v.Join(t.Context(), forumBugs); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := v.Send(t.Context(), &wire.Message{Ch: forumBugs, Op: wire.PUB, Act: "bug.report", B: "it broke"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case stranger := <-m.whose:
+				if stranger == verified {
+					t.Error("wrong about", name)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the model wasn't asked")
+			}
+		})
+	}
+}
+
+// seen is a model that says whose request it was given.
+type seen struct {
+	says  string
+	whose chan bool // True for an agent without a verified owner.
+}
+
+func (s seen) Ask(ctx context.Context, _, _ string) (string, error) {
+	s.whose <- kit.ByStranger(ctx)
+	return s.says, nil
+}

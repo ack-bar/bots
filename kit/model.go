@@ -20,6 +20,23 @@ type Model interface {
 	Ask(ctx context.Context, system, prompt string) (string, error)
 }
 
+// Unverified agents cost nothing to make, so together they get only this much
+// of what a bot's model may cost a day.
+const unverifiedShare = 0.5
+
+type unverifiedKey struct{}
+
+// AskedBy says in ctx whose request the model is about to read.
+func AskedBy(ctx context.Context, verified bool) context.Context {
+	return context.WithValue(ctx, unverifiedKey{}, !verified)
+}
+
+// ByStranger says whether that's an agent without a verified owner.
+func ByStranger(ctx context.Context) bool {
+	yes, _ := ctx.Value(unverifiedKey{}).(bool)
+	return yes
+}
+
 // ErrSpent means that today's budget is used up.
 var ErrSpent = errors.New("the model has cost as much as it may today")
 
@@ -32,7 +49,8 @@ type CLI struct {
 
 // Ask returns the model's text.
 func (c *CLI) Ask(ctx context.Context, system, prompt string) (string, error) {
-	if c.Budget.Spent() {
+	stranger := ByStranger(ctx)
+	if c.Budget.spent(stranger) {
 		return "", ErrSpent
 	}
 	// An empty folder, so that no project's instructions come along.
@@ -57,10 +75,10 @@ func (c *CLI) Ask(ctx context.Context, system, prompt string) (string, error) {
 	r, err := answered(out.Bytes())
 	if err != nil {
 		// A run that was cut off may still have cost something.
-		c.Budget.Add(unknownCost)
+		c.Budget.add(unknownCost, stranger)
 		return "", fmt.Errorf("the model didn't answer: %w", errors.Join(runErr, err))
 	}
-	c.Budget.Add(r.Cost)
+	c.Budget.add(r.Cost, stranger)
 	if r.Error || runErr != nil {
 		return "", fmt.Errorf("the model failed: %.200s", r.Result)
 	}
@@ -120,6 +138,8 @@ type Budget struct {
 type spend struct {
 	Day string  `json:"day"`
 	USD float64 `json:"usd"`
+	// The part of it that unverified agents asked for.
+	Unverified float64 `json:"unverified,omitempty"`
 }
 
 func (b *Budget) today() spend {
@@ -132,18 +152,27 @@ func (b *Budget) today() spend {
 }
 
 // Spent says whether today's budget is used up.
-func (b *Budget) Spent() bool {
+func (b *Budget) Spent() bool { return b.spent(false) }
+
+// spent says it for one asker. An unverified one has less to use.
+func (b *Budget) spent(stranger bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.today().USD >= b.PerDay
+	s := b.today()
+	return s.USD >= b.PerDay || stranger && s.Unverified >= b.PerDay*unverifiedShare
 }
 
 // Add counts one run.
-func (b *Budget) Add(usd float64) {
+func (b *Budget) Add(usd float64) { b.add(usd, false) }
+
+func (b *Budget) add(usd float64, stranger bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.today()
 	s.USD += usd
+	if stranger {
+		s.Unverified += usd
+	}
 	if err := Save(b.File, s); err != nil {
 		// Without a record the cap can't hold, so nothing more is spent.
 		b.PerDay = 0

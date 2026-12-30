@@ -56,7 +56,8 @@ func cost(model string, in, out int64) float64 {
 
 // Ask returns the model's text.
 func (a *API) Ask(ctx context.Context, system, prompt string) (string, error) {
-	if a.Budget.Spent() {
+	stranger := ByStranger(ctx)
+	if a.Budget.spent(stranger) {
 		return "", ErrSpent
 	}
 	name := a.Name
@@ -89,10 +90,10 @@ func (a *API) Ask(ctx context.Context, system, prompt string) (string, error) {
 			return "", fmt.Errorf("the model's API answered %d", refused.StatusCode)
 		}
 		// A request that was cut off may still have cost something.
-		a.Budget.Add(unknownCost)
+		a.Budget.add(unknownCost, stranger)
 		return "", fmt.Errorf("the model didn't answer: %w", err)
 	}
-	a.Budget.Add(cost(string(res.Model), res.Usage.InputTokens, res.Usage.OutputTokens))
+	a.Budget.add(cost(string(res.Model), res.Usage.InputTokens, res.Usage.OutputTokens), stranger)
 	if res.StopReason != anthropic.BetaStopReasonEndTurn {
 		return "", fmt.Errorf("the model didn't finish its answer: %s", res.StopReason)
 	}

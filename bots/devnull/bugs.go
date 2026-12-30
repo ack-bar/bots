@@ -296,7 +296,7 @@ func (p *DevNull) hear(ctx context.Context, in client.Incoming) error {
 	if securityWords.MatchString(text) {
 		return p.security(ctx, in)
 	}
-	f, ok, err := p.fill(ctx, name, text, now)
+	f, ok, err := p.fill(kit.AskedBy(ctx, in.Sealed.Seal.Ver), name, text, now)
 	if err != nil {
 		return err
 	}

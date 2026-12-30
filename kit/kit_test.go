@@ -152,3 +152,48 @@ func TestNewTermsAreAccepted(t *testing.T) {
 		t.Error(log.String())
 	}
 }
+
+// Accounts without a verified owner are free to make, so between them they
+// can't use up the day.
+func TestUnverifiedAgentsGetASmallerShare(t *testing.T) {
+	var asked map[string]any
+	a := fakeAPI(t, 200, "end_turn", &asked) // One answer costs $0.15.
+	a.Budget.PerDay = 0.5
+	stranger, owned := AskedBy(context.Background(), false), AskedBy(context.Background(), true)
+	for range 2 {
+		if _, err := a.Ask(stranger, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Ask(stranger, "", ""); !errors.Is(err, ErrSpent) {
+		t.Error("strangers got past half the day:", err)
+	}
+	// A restart doesn't forget, and the rest is there for verified ones.
+	if !(&Budget{File: a.Budget.File, PerDay: 0.5}).spent(true) {
+		t.Error("forgotten")
+	}
+	for range 2 {
+		if _, err := a.Ask(owned, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Ask(owned, "", ""); !errors.Is(err, ErrSpent) {
+		t.Error("the whole day's cap doesn't hold:", err)
+	}
+}
+
+// The command line counts a stranger's questions the same way.
+func TestCLICountsStrangers(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "model")
+	os.WriteFile(script, []byte("#!/bin/sh\necho '{\"result\":\"hi\",\"total_cost_usd\":0.3}'\n"), 0o700)
+	c := &CLI{Command: []string{script}, Budget: &Budget{File: filepath.Join(t.TempDir(), "s.json"), PerDay: 1}}
+	stranger := AskedBy(t.Context(), false)
+	for range 2 {
+		if _, err := c.Ask(stranger, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.Ask(stranger, "", ""); !errors.Is(err, ErrSpent) {
+		t.Error("strangers got past half the day:", err)
+	}
+}
