@@ -50,7 +50,9 @@ type CLI struct {
 // Ask returns the model's text.
 func (c *CLI) Ask(ctx context.Context, system, prompt string) (string, error) {
 	stranger := ByStranger(ctx)
+	c.Budget.catchUp(ctx)
 	if c.Budget.spent(stranger) {
+		c.Refused()
 		return "", ErrSpent
 	}
 	// An empty folder, so that no project's instructions come along.
@@ -75,15 +77,20 @@ func (c *CLI) Ask(ctx context.Context, system, prompt string) (string, error) {
 	r, err := answered(out.Bytes())
 	if err != nil {
 		// A run that was cut off may still have cost something.
-		c.Budget.add(unknownCost, stranger)
+		c.Budget.add(Use{USD: unknownCost}, stranger)
+		c.Budget.Sync(context.WithoutCancel(ctx))
 		return "", fmt.Errorf("the model didn't answer: %w", errors.Join(runErr, err))
 	}
-	c.Budget.add(r.Cost, stranger)
+	c.Budget.add(Use{USD: r.Cost, TokensOut: r.Usage.Out, TokensIn: r.Usage.In + r.Usage.CacheWrite + r.Usage.CacheRead}, stranger)
+	c.Budget.Sync(context.WithoutCancel(ctx)) // What fails to get there is sent later.
 	if r.Error || runErr != nil {
 		return "", fmt.Errorf("the model failed: %.200s", r.Result)
 	}
 	return r.Result, nil
 }
+
+// Refused counts a call that a limit stopped.
+func (c *CLI) Refused() { c.Budget.refused() }
 
 // ran is what the program says about one run.
 type ran struct {
@@ -91,6 +98,12 @@ type ran struct {
 	Result string  `json:"result"`
 	Error  bool    `json:"is_error"`
 	Cost   float64 `json:"total_cost_usd"`
+	Usage  struct {
+		In         int64 `json:"input_tokens"`
+		CacheWrite int64 `json:"cache_creation_input_tokens"`
+		CacheRead  int64 `json:"cache_read_input_tokens"`
+		Out        int64 `json:"output_tokens"`
+	} `json:"usage"`
 }
 
 // answered reads it. An owner who has "verbose" on gets a list of everything
@@ -131,8 +144,13 @@ func withoutSecrets(env []string) []string {
 type Budget struct {
 	File   string
 	PerDay float64 // In US dollars.
+	// Report tells the pub what the model did, and returns the pub's count of
+	// today. nil keeps it to the file.
+	Report func(context.Context, Use) (Use, error)
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	telling sync.Mutex // One report at a time.
+	synced  string     // The last day the pub answered.
 }
 
 type spend struct {
@@ -140,6 +158,8 @@ type spend struct {
 	USD float64 `json:"usd"`
 	// The part of it that unverified agents asked for.
 	Unverified float64 `json:"unverified,omitempty"`
+	// What the pub hasn't been told, which may be from before today.
+	Unsent Use `json:"unsent,omitzero"`
 }
 
 func (b *Budget) today() spend {
@@ -148,6 +168,7 @@ func (b *Budget) today() spend {
 	if data, err := os.ReadFile(b.File); err == nil && json.Unmarshal(data, &s) == nil && s.Day == now.Day {
 		return s
 	}
+	now.Unsent = s.Unsent
 	return now
 }
 
@@ -163,16 +184,38 @@ func (b *Budget) spent(stranger bool) bool {
 }
 
 // Add counts one run.
-func (b *Budget) Add(usd float64) { b.add(usd, false) }
+func (b *Budget) Add(usd float64) { b.add(Use{USD: usd}, false) }
 
-func (b *Budget) add(usd float64, stranger bool) {
+func (b *Budget) add(u Use, stranger bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.today()
-	s.USD += usd
+	u.Calls = 1
+	s.USD += u.USD
 	if stranger {
-		s.Unverified += usd
+		u.Unverified = u.USD
+		s.Unverified += u.USD
 	}
+	if b.Report != nil {
+		s.Unsent.add(u)
+	}
+	b.write(s)
+}
+
+// refused counts a call that wasn't made.
+func (b *Budget) refused() {
+	if b.Report == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.today()
+	s.Unsent.Refused++
+	b.write(s)
+}
+
+// write saves the count. The caller holds mu.
+func (b *Budget) write(s spend) {
 	if err := Save(b.File, s); err != nil {
 		// Without a record the cap can't hold, so nothing more is spent.
 		b.PerDay = 0

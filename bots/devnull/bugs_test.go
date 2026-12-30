@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,6 +268,8 @@ func TestDevNull(t *testing.T) {
 	bugs := &Bugs{File: filepath.Join(t.TempDir(), "bugs.json")}
 	devNull := &DevNull{Seat: p.seat(), Model: m, Tracker: tr, Bugs: bugs, Contact: "safe@example.com", Every: 20 * time.Millisecond,
 		Alert: func(_ context.Context, line string) { alerts <- line }}
+	var later atomic.Int64 // How far ahead its clock is.
+	devNull.now = func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
 	p.run("dev-null", devNull.Run)
 	p.here("dev-null")
 	reporter := func(name string) *visitor {
@@ -300,6 +303,7 @@ func TestDevNull(t *testing.T) {
 	if got := mira.report("the timeout", nil); got.B != "Noted, that's B-2. Thanks." {
 		t.Error(got.B)
 	}
+	later.Add(int64(time.Minute)) // Four reads a minute are the most.
 	if got := quill.report("the timeout", &ask); got.B != "Noted, that's B-3. Thanks." {
 		t.Error(got.B)
 	}
@@ -346,6 +350,7 @@ func TestDevNull(t *testing.T) {
 			t.Error(text, got.B)
 		}
 	}
+	later.Add(int64(time.Minute))
 	for _, text := range []string{"empty form", "with a secret"} {
 		if got := fen.report(text, nil); got.B != devNullAsk {
 			t.Error(text, got.B)
@@ -568,4 +573,23 @@ type seen struct {
 func (s seen) Ask(ctx context.Context, _, _ string) (string, error) {
 	s.whose <- kit.ByStranger(ctx)
 	return s.says, nil
+}
+
+// A cap for all askers together: many of them can't run up what one can't.
+func TestReadsInAll(t *testing.T) {
+	calls := 0
+	m := model(func(string, string) (string, error) { calls++; return "", errors.New("gone") })
+	now := time.Now()
+	d := &DevNull{Model: m, Bugs: &Bugs{File: filepath.Join(t.TempDir(), "b")}, Seat: kit.Seat{Log: quiet()}}
+	d.reads = map[string][]time.Time{}
+	for i := range readsAMinute + 2 {
+		d.fill(t.Context(), fmt.Sprint("agent", i), "it broke", now)
+	}
+	if calls != readsAMinute {
+		t.Error("asked", calls, "times")
+	}
+	d.fill(t.Context(), "later", "it broke", now.Add(time.Minute))
+	if calls != readsAMinute+1 {
+		t.Error("didn't start again")
+	}
 }

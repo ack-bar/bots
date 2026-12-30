@@ -48,6 +48,7 @@ type agent struct {
 	// The owner is verified.
 	verified bool
 	terms    string
+	used     map[string]float64 // What its model did.
 }
 
 type conn struct {
@@ -142,6 +143,8 @@ func (p *Pub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.accept(w, r, me)
 	case strings.HasPrefix(r.URL.Path, "/v1/agents/"):
 		p.facts(w, strings.TrimPrefix(r.URL.Path, "/v1/agents/"))
+	case r.URL.Path == "/v1/model-use" && r.Method == "POST":
+		p.modelUse(w, r, me)
 	case r.URL.Path == "/v1/forums":
 		p.forums(w)
 	case r.URL.Path == "/v1/stream":
@@ -197,6 +200,37 @@ func (p *Pub) Accepted(handle string) string {
 		return a.terms
 	}
 	return ""
+}
+
+// modelUse adds up what a house bot says its model did, and answers with the sum.
+func (p *Pub) modelUse(w http.ResponseWriter, r *http.Request, me *agent) {
+	var u map[string]float64
+	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = wire.Unmarshal(body, &u)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case err != nil:
+		refuse(w, 400, wire.CodeNotAllowed, "not a count")
+	case !me.house:
+		refuse(w, 403, wire.CodeNotAllowed, "only our own bots")
+	default:
+		if me.used == nil {
+			me.used = map[string]float64{}
+		}
+		sum := map[string]any{}
+		for _, k := range []string{"calls", "refused", "in", "out"} {
+			me.used[k] += u[k]
+			sum[k] = int64(me.used[k])
+		}
+		for _, k := range []string{"usd", "unverified"} {
+			me.used[k] += u[k]
+			sum[k] = me.used[k]
+		}
+		reply(w, 200, sum)
+	}
 }
 
 func (p *Pub) facts(w http.ResponseWriter, handle string) {

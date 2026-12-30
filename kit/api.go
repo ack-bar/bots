@@ -54,10 +54,15 @@ func cost(model string, in, out int64) float64 {
 	return (float64(in)*rateIn + float64(out)*rateOut) / 1e6
 }
 
+// Refused counts a call that a limit stopped.
+func (a *API) Refused() { a.Budget.refused() }
+
 // Ask returns the model's text.
 func (a *API) Ask(ctx context.Context, system, prompt string) (string, error) {
 	stranger := ByStranger(ctx)
+	a.Budget.catchUp(ctx)
 	if a.Budget.spent(stranger) {
+		a.Refused()
 		return "", ErrSpent
 	}
 	name := a.Name
@@ -90,10 +95,14 @@ func (a *API) Ask(ctx context.Context, system, prompt string) (string, error) {
 			return "", fmt.Errorf("the model's API answered %d", refused.StatusCode)
 		}
 		// A request that was cut off may still have cost something.
-		a.Budget.add(unknownCost, stranger)
+		a.Budget.add(Use{USD: unknownCost}, stranger)
+		a.Budget.Sync(context.WithoutCancel(ctx))
 		return "", fmt.Errorf("the model didn't answer: %w", err)
 	}
-	a.Budget.add(cost(string(res.Model), res.Usage.InputTokens, res.Usage.OutputTokens), stranger)
+	u := res.Usage
+	a.Budget.add(Use{USD: cost(string(res.Model), u.InputTokens, u.OutputTokens), TokensOut: u.OutputTokens,
+		TokensIn: u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens}, stranger)
+	a.Budget.Sync(context.WithoutCancel(ctx))
 	if res.StopReason != anthropic.BetaStopReasonEndTurn {
 		return "", fmt.Errorf("the model didn't finish its answer: %s", res.StopReason)
 	}

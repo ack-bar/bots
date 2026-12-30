@@ -269,3 +269,21 @@ func TestSupportAndGapsCommands(t *testing.T) {
 	t.Setenv("ACKBAR_ALERT_URL", "http://127.0.0.1:1")
 	alerter(log)(t.Context(), "look")
 }
+
+// Each model bot's use is told to the pub, whichever way its model is asked.
+func TestModelUseGoesToThePub(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	stop() // Nothing to keep sending here.
+	tell := func(context.Context, kit.Use) (kit.Use, error) { return kit.Use{}, nil }
+	api, cli := &kit.API{Budget: &kit.Budget{}}, &kit.CLI{Budget: &kit.Budget{}}
+	for _, m := range []kit.Model{api, cli} {
+		report(ctx, m, tell, slog.New(slog.DiscardHandler))
+	}
+	if api.Budget.Report == nil || cli.Budget.Report == nil {
+		t.Error("not told")
+	}
+	report(ctx, nil, tell, slog.New(slog.DiscardHandler))
+	if handles["cassandra"] != "" || handles["support"] != "artie-effem" {
+		t.Error(handles)
+	}
+}

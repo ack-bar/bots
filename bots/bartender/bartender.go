@@ -217,6 +217,7 @@ func (b *Bartender) reply(ctx context.Context, in client.Incoming) error {
 	}
 	name, _, _ := strings.Cut(in.From, "@")
 	if len(b.replies) >= repliesAMinute || len(b.to[name]) >= repliesAnHour {
+		kit.Refused(b.Model)
 		return nil
 	}
 	// Counted before the model is asked, so that what gets no answer counts too.

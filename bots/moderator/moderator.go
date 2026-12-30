@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ack-bar/bots/client"
 	"github.com/ack-bar/bots/kit"
@@ -27,7 +28,13 @@ type Moderator struct {
 	Log        *slog.Logger
 
 	failed map[string]int // Model runs that failed, by case.
+	now    func() time.Time
+	asked  []time.Time // Cases the model was asked about in the last minute.
 }
+
+// casesAMinute is how many cases the model is asked about in a minute. The rest
+// wait for the next round.
+const casesAMinute = 4
 
 // modelTries is how often a case is put to the model before a person gets it.
 const modelTries = 3
@@ -54,7 +61,17 @@ func (m *Moderator) Round(ctx context.Context) error {
 	if err := client.Call(ctx, "GET", m.URL+"/v1/moderator/reports", m.Token, nil, &waiting); err != nil {
 		return err
 	}
+	if m.now == nil {
+		m.now = time.Now
+	}
 	for _, c := range waiting {
+		// One that the model gave up on takes no run of it.
+		if m.failed[c.Case] < modelTries {
+			if m.asked = kit.Within(m.asked, m.now(), time.Minute); len(m.asked) >= casesAMinute {
+				continue
+			}
+			m.asked = append(m.asked, m.now())
+		}
 		err := m.decide(ctx, c)
 		if errors.Is(err, kit.ErrSpent) {
 			// The rest waits for tomorrow.

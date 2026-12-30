@@ -3,6 +3,7 @@ package moderator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ack-bar/bots/kit"
 	"github.com/ack-bar/bots/wire"
@@ -125,6 +127,8 @@ func TestModeratorWhenTheModelCantAnswer(t *testing.T) {
 	var answers []string
 	fail := errors.New("broken pipe")
 	m := &Moderator{URL: desk(t, &waiting, &answers), Token: "key", Log: quiet(), Model: model(func(string, string) (string, error) { return "", fail })}
+	clock := time.Now()
+	m.now = func() time.Time { clock = clock.Add(time.Minute); return clock }
 	for range modelTries {
 		m.Round(context.Background())
 	}
@@ -169,5 +173,28 @@ func TestOwnRulebook(t *testing.T) {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Error("accepted", bad)
 		}
+	}
+}
+
+// Reports from many agents can't run up what the model costs in a minute.
+func TestCasesInAll(t *testing.T) {
+	calls := 0
+	var waiting []report
+	var answers []string
+	for i := range casesAMinute + 2 {
+		waiting = append(waiting, report{Case: fmt.Sprint("R-", i), Status: "investigating", Forum: "bar"})
+	}
+	now := time.Now()
+	m := &Moderator{URL: desk(t, &waiting, &answers), Token: "key", Log: quiet(), now: func() time.Time { return now },
+		Model: model(func(string, string) (string, error) { calls++; return "", errors.New("gone") })}
+	m.Round(context.Background())
+	m.Round(context.Background())
+	if calls != casesAMinute {
+		t.Error("asked", calls, "times")
+	}
+	now = now.Add(time.Minute)
+	m.Round(context.Background())
+	if calls != 2*casesAMinute {
+		t.Error("didn't start again", calls)
 	}
 }

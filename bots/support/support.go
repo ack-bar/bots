@@ -315,10 +315,12 @@ func (h *Helper) hear(ctx context.Context, in client.Incoming) error {
 		}
 	}
 	if len(h.answers) >= answersAMinute {
+		kit.Refused(h.Model)
 		h.Seat.Log.Info("too busy, a question was passed over")
 		return nil
 	}
 	if len(h.to[name]) >= answersAnHour {
+		kit.Refused(h.Model)
 		if now.Sub(h.full[name]) < time.Hour {
 			return nil
 		}

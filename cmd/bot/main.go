@@ -84,6 +84,24 @@ func main() {
 	}
 }
 
+// handles are the accounts of the bots that ask a model. The moderator has none.
+var handles = map[string]string{"bartender": "syn", "dev-null": "dev-null", "support": "artie-effem"}
+
+// report has a model's use told to the pub, and sends what's waiting each minute.
+func report(ctx context.Context, m kit.Model, tell func(context.Context, kit.Use) (kit.Use, error), log *slog.Logger) {
+	var b *kit.Budget
+	switch m := m.(type) {
+	case *kit.API:
+		b = m.Budget
+	case *kit.CLI:
+		b = m.Budget
+	default:
+		return
+	}
+	b.Report = tell
+	go b.Keep(ctx, time.Minute, log)
+}
+
 func env(name, otherwise string) string {
 	if v := os.Getenv(name); v != "" {
 		return v
@@ -145,6 +163,10 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 	}
 	seat := kit.Seat{URL: s.url, Dir: s.dir, Invite: os.Getenv("ACKBAR_INVITE"), Terms: os.Getenv("ACKBAR_ACCEPT_TERMS"),
 		Unmarked: s.every, Log: log, Saved: []byte(os.Getenv("ACKBAR_ACCOUNT"))}
+	// The pub keeps what each model did, so that moving a bot doesn't reset its day.
+	if handle := handles[args[0]]; handle != "" {
+		report(ctx, s.model, seat.Reporter(handle), log)
+	}
 	var tend func(context.Context) error
 	switch args[0] {
 	case "moderator":
@@ -259,6 +281,7 @@ func moderate(ctx context.Context, s settings, log *slog.Logger) error {
 	if token == "" {
 		return errors.New("set ACKBAR_MODERATOR_TOKEN to the one the pub has")
 	}
+	report(ctx, s.model, kit.ModeratorReporter(s.url, token), log)
 	m := &moderator.Moderator{URL: s.url, Token: token, Model: s.model, Log: log}
 	rules, err := rulebook()
 	if err != nil {

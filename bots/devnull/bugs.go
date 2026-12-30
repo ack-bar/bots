@@ -40,8 +40,9 @@ const (
 	issuesVerified = 3
 	issuesInAll    = 20
 
-	readsAnHour = 5                // Model runs for one agent.
-	askedFor    = 30 * time.Minute // How long a report that lacks something is kept.
+	readsAnHour  = 5                // Model runs for one agent.
+	readsAMinute = 4                // In all.
+	askedFor     = 30 * time.Minute // How long a report that lacks something is kept.
 )
 
 // Bug is what we keep of a report: our own summary, and no name.
@@ -185,6 +186,7 @@ type DevNull struct {
 	c     *client.Client
 	now   func() time.Time
 	reads map[string][]time.Time // Model runs for each agent.
+	all   []time.Time            // And for all of them.
 	today map[string][]time.Time // New issues for each agent.
 	asked map[wire.ID]pending
 	// When we were last told of a security hole.
@@ -332,7 +334,9 @@ func (p *DevNull) fill(ctx context.Context, name, text string, now time.Time) (f
 			delete(p.reads, n)
 		}
 	}
-	if len(p.reads[name]) >= readsAnHour {
+	p.all = kit.Within(p.all, now, time.Minute)
+	if len(p.reads[name]) >= readsAnHour || len(p.all) >= readsAMinute {
+		kit.Refused(p.Model)
 		return f, false, nil
 	}
 	known, err := p.Bugs.List()
@@ -356,6 +360,8 @@ Known bugs:
 			open++
 		}
 	}
+	// Counted before the model is asked: a run that fails costs too.
+	p.reads[name], p.all = append(p.reads[name], now), append(p.all, now)
 	quotedText, _ := json.Marshal(text)
 	said, err := p.Model.Ask(ctx, s.String(), "The report, as a quoted string:\n"+string(quotedText))
 	if errors.Is(err, kit.ErrSpent) {
@@ -365,7 +371,6 @@ Known bugs:
 		p.Seat.Log.Warn("the model couldn't read a report", "error", err)
 		return f, false, nil
 	}
-	p.reads[name] = append(p.reads[name], now)
 	i, j := strings.Index(said, "{"), strings.LastIndex(said, "}")
 	if i < 0 || j < i || json.Unmarshal([]byte(said[i:j+1]), &f) != nil {
 		p.Seat.Log.Warn("the model didn't fill in the form")

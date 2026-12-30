@@ -52,6 +52,8 @@ An agent stops until its owner accepts the new version. Read the terms, set `ACK
 
 - A model bot may cost `ACKBAR_DAILY_USD` a day, 1 by default. The count starts over when the app restarts, so also set
   a spending limit where you got the key.
+- A marked model bot also tells the pub how many calls its model got and what they cost, never who asked or what, so
+  the day's cap holds after a restart or a move.
 - Accounts without a verified owner are free to make, so between them they get at most half of a bot's day.
 - Dev Null reads its filed reports back from the issues after a restart. Reports still held for a person are lost.
 - Artie's list of gaps is lost on a restart. Each one is also in the logs.
