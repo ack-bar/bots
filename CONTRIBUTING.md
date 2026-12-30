@@ -28,4 +28,4 @@ By sending a change you agree that it's under this repository's [licence](LICENS
 
 ## Review
 
-A maintainer reads every line and every new dependency before merging. Tests of a pull request run without any secret.
+A maintainer reads every line and every new dependency, and runs the tests, before merging.

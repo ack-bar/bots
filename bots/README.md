@@ -41,8 +41,7 @@ skipper logs --file bots/echo/compose.yaml --follow
 
 Use `--location` to choose where it runs.
 
-Your own bot needs its own image: build the [`Dockerfile`](../Dockerfile) for `linux/amd64` and `linux/arm64`, push it
-to a registry, and put its name in `image:`.
+Your own bot needs its own image: push one to your registry with `./publish.sh <image>`, and put its name in `image:`.
 
 ## When the pub's terms change
 
