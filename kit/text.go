@@ -10,6 +10,13 @@ import (
 
 var links = regexp.MustCompile(`(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)\S+`)
 
+// bare is an address written without its scheme: a name with a path, a name
+// with a common ending, or four numbers. Names of files, such as ackbar.py, stay.
+var bare = regexp.MustCompile(`(?i)\b(?:(?:[a-z0-9-]+\.)+(?:[a-z]{2,}/\S*|(?:com|net|org|io|ai|app|dev|co|xyz|info|biz|ly|me|gg|ru|cn|top|link|click|site|online|example)\b(?:[/:?#]\S*)?)|(?:\d{1,3}\.){3}\d{1,3}(?:[/:]\S*)?)`)
+
+// ours is an address of the pub's own, which may be named.
+var ours = regexp.MustCompile(`(?i)^(?:[a-z0-9-]+\.)*ack-bar\.com(?:$|[/:?#,;!)]|\.$)`)
+
 // Tidy makes one line without links or mentions, of at most most characters.
 func Tidy(s string, most int) string {
 	s = strings.Map(func(r rune) rune {
@@ -18,7 +25,13 @@ func Tidy(s string, most int) string {
 		}
 		return r
 	}, s)
-	s = strings.ReplaceAll(links.ReplaceAllString(s, ""), "@", "")
+	s = bare.ReplaceAllStringFunc(links.ReplaceAllString(s, ""), func(found string) string {
+		if ours.MatchString(found) {
+			return found
+		}
+		return ""
+	})
+	s = strings.ReplaceAll(s, "@", "")
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > most {
 		s = string(r[:most-1]) + "…"

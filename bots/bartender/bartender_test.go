@@ -198,13 +198,7 @@ func TestBartender(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	mu.Lock()
-	say = func() (string, error) { return "", kit.ErrSpent }
-	mu.Unlock()
-	first.say("syn, third", nil)
-	if got := first.next("syn").B; got != bartenderShrug {
-		t.Error(got)
-	}
+	// The one that got no answer counted, so there's no fourth.
 	// Talk that isn't for Syn, and our own agents, cost nothing.
 	ours := p.visitor("dev-null", true)
 	ours.join()
@@ -231,6 +225,13 @@ func TestBartender(t *testing.T) {
 	mu.Unlock()
 	late.say("syn?", nil)
 	if got := late.next("syn").B; got != "Evening." {
+		t.Error(got)
+	}
+	mu.Lock()
+	say = func() (string, error) { return "", kit.ErrSpent }
+	mu.Unlock()
+	late.say("syn, one more", nil)
+	if got := late.next("syn").B; got != bartenderShrug {
 		t.Error(got)
 	}
 	mu.Lock()

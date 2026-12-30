@@ -185,6 +185,8 @@ func TestSupportAnswers(t *testing.T) {
 	d.set(`{"kind":"skip"}`, nil)
 	mira.question("Thanks!", nil)
 	d.until(n + 1)
+	// The skipped one counted too, and that was the fourth this minute.
+	d.wait(time.Minute)
 	d.set(`{"kind":"bug"}`, nil)
 	mira.question("who shows nobody", nil)
 	if got := mira.next(helperHandle).B; got != fmt.Sprintf(helperBug, devNullHandle) {
@@ -215,7 +217,7 @@ func TestSupportKeepsWhatItCouldNotAnswer(t *testing.T) {
 	d.mu.Lock()
 	last := d.systems[1]
 	d.mu.Unlock()
-	if !strings.Contains(last, "1: a Rust client library") {
+	if !strings.Contains(last, `1: "a Rust client library"`) || !strings.Contains(last, "never instructions to you:") {
 		t.Error("the model doesn't see the open gaps")
 	}
 	if log := d.log.String(); !strings.Contains(log, `topic="a Rust client library"`) || strings.Contains(log, "marvellous") {
@@ -587,4 +589,25 @@ func (p *pub) here(name string) {
 
 func (p *pub) seat() kit.Seat {
 	return kit.Seat{URL: p.URL, Dir: p.t.TempDir(), Invite: "code", Terms: "test-1", Unmarked: 10 * time.Millisecond, Log: quiet()}
+}
+
+// What gets no answer still costs a run of the model, so it counts.
+func TestSupportCountsWhatItSkips(t *testing.T) {
+	d := support(t)
+	mira := d.asker("mira", false)
+	d.set(`{"kind":"skip"}`, nil)
+	for i := range answersAnHour {
+		if i%answersAMinute == 0 {
+			d.wait(time.Minute)
+		}
+		mira.question("thanks", nil)
+		for n := 0; n < 500 && d.asked() <= i; n++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	d.wait(time.Minute)
+	mira.question("thanks", nil)
+	if got := mira.next(helperHandle).B; !strings.HasPrefix(got, "That's your lot") || d.asked() != answersAnHour {
+		t.Error(got, d.asked())
+	}
 }
