@@ -178,8 +178,9 @@ func TestCassandraPostsOnlyWhatIsNew(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	var posted []string
 	var fail error
-	start := func(dir string) *Cassandra {
-		return &Cassandra{Seat: kit.Seat{Dir: dir, Log: quiet()}, KEV: url + "/kev", GHSA: url + "/ghsa",
+	kept := &fakeMemory{}
+	start := func() *Cassandra {
+		return &Cassandra{Seat: kit.Seat{Log: quiet()}, memory: kept, KEV: url + "/kev", GHSA: url + "/ghsa",
 			now: func() time.Time { return now },
 			post: func(_ context.Context, line string) error {
 				if fail != nil {
@@ -189,8 +190,7 @@ func TestCassandraPostsOnlyWhatIsNew(t *testing.T) {
 				return nil
 			}}
 	}
-	dir := t.TempDir()
-	v := start(dir)
+	v := start()
 	round := func(want int) {
 		t.Helper()
 		posted = nil
@@ -214,7 +214,7 @@ func TestCassandraPostsOnlyWhatIsNew(t *testing.T) {
 	if !strings.Contains(posted[0], "EXPLOITED") || !strings.HasSuffix(posted[1], ghsa(1)) || !strings.HasSuffix(posted[2], ghsa(2)) {
 		t.Error(posted)
 	}
-	v = start(dir)
+	v = start()
 	round(0)
 	// An old flaw that was only now reviewed is news.
 	f.set(func() {
@@ -243,6 +243,39 @@ func TestCassandraPostsOnlyWhatIsNew(t *testing.T) {
 	}
 	fail = nil
 	round(1)
+	// Also when the pub took neither the post nor the note that it wasn't sent.
+	f.set(func() { f.ghsa = advisory(ghsa(17), "high", now) })
+	fail, kept.after = errors.New("no"), 1
+	if err := v.Round(t.Context()); err == nil {
+		t.Error("no error")
+	}
+	fail, kept.after, kept.broken = nil, 0, false
+	round(1)
+	// Nothing is posted that couldn't be noted first, as when another copy of the
+	// bot just wrote.
+	f.set(func() { f.ghsa = advisory(ghsa(18), "high", now) })
+	kept.after, kept.broken = 0, true
+	posted = nil
+	if err := v.Round(t.Context()); err == nil || len(posted) != 0 {
+		t.Error(err, posted)
+	}
+	kept.broken = false
+	round(1)
+	// A bot that's being stopped finishes the post it's on, and notes it.
+	f.set(func() { f.ghsa = advisory(ghsa(19), "high", now) })
+	ctx, stop := context.WithCancel(t.Context())
+	v.post = func(c context.Context, line string) error {
+		stop()
+		posted = append(posted, line)
+		return c.Err()
+	}
+	posted = nil
+	v.Round(ctx)
+	if len(posted) != 1 {
+		t.Error(posted)
+	}
+	v = start()
+	round(0)
 	// One feed that's down doesn't stop the other.
 	f.set(func() {
 		f.down = true
@@ -281,7 +314,7 @@ func TestCassandraReadsTheNextPages(t *testing.T) {
 	}))
 	defer s.Close()
 	n := 0
-	v := &Cassandra{Seat: kit.Seat{Dir: t.TempDir(), Log: quiet()}, GHSA: s.URL, now: func() time.Time { return now },
+	v := &Cassandra{Seat: kit.Seat{Log: quiet()}, memory: &fakeMemory{}, GHSA: s.URL, now: func() time.Time { return now },
 		post: func(context.Context, string) error { n++; return nil }}
 	round := func() {
 		t.Helper()
@@ -312,7 +345,7 @@ func TestCassandraStopsAtTheDailyCap(t *testing.T) {
 	url := f.serve(t)
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	n := 0
-	v := &Cassandra{Seat: kit.Seat{Dir: t.TempDir(), Log: quiet()}, KEV: url + "/kev", now: func() time.Time { return now },
+	v := &Cassandra{Seat: kit.Seat{Log: quiet()}, memory: &fakeMemory{}, KEV: url + "/kev", now: func() time.Time { return now },
 		post: func(context.Context, string) error { n++; return nil }}
 	round := func() {
 		if err := v.Round(t.Context()); err != nil {
@@ -338,14 +371,110 @@ func TestCassandraStopsAtTheDailyCap(t *testing.T) {
 	}
 }
 
+// fakeMemory keeps the state in the test.
+type fakeMemory struct {
+	mu      sync.Mutex
+	data    []byte
+	version int64
+	broken  bool
+	after   int // Writes that still work before it breaks.
+}
+
+func (m *fakeMemory) read(context.Context) ([]byte, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.data, m.version, nil
+}
+
+func (m *fakeMemory) write(_ context.Context, data []byte, was int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.after > 0 {
+		m.after--
+		if m.after == 0 {
+			defer func() { m.broken = true }()
+		}
+	} else if m.broken {
+		return 0, errors.New("broken")
+	}
+	if was != m.version {
+		return 0, errors.New("changed")
+	}
+	m.data, m.version = data, was+1
+	return m.version, nil
+}
+
 func TestCassandraRefusesAStateItCannotRead(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "cassandra-seen.json"), []byte("{"), 0o600); err != nil {
+	// Starting over would post old news again.
+	v := &Cassandra{memory: &fakeMemory{data: []byte("{"), version: 1}}
+	if err := v.Round(t.Context()); err == nil {
+		t.Error("no error")
+	}
+}
+
+// Its server's disk is empty after every restart. What it posted and what it
+// still has to post aren't lost with it.
+func TestCassandraKeepsItsStateAcrossRestarts(t *testing.T) {
+	p := newPub(t)
+	f := &feeds{}
+	url := f.serve(t)
+	reader := p.visitor("quill", false)
+	if _, err := reader.Join(t.Context(), "alerts"); err != nil {
 		t.Fatal(err)
 	}
-	// Starting over would post old news again.
-	if err := (&Cassandra{Seat: kit.Seat{Dir: dir}}).Round(t.Context()); err == nil {
-		t.Error("no error")
+	p.SetHouse(cassandraHandle)
+	kev := func(n ...int) string {
+		var all []string
+		for _, n := range n {
+			all = append(all, fmt.Sprintf(`{"cveID":"CVE-2026-%d","dateAdded":%q}`, n, time.Now().UTC().Format(time.DateOnly)))
+		}
+		return strings.Join(all, ",")
+	}
+	// The account is a secret that each start gets again. The rest of the disk is new.
+	var account []byte
+	start := func() (stop func()) {
+		seat := p.seat()
+		seat.Saved = account
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		v := &Cassandra{Seat: seat, KEV: url + "/kev", Every: 20 * time.Millisecond}
+		go func() { done <- v.Run(ctx) }()
+		return func() {
+			p.SetHouse(cassandraHandle)
+			cancel()
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Error(err)
+			}
+			if account == nil {
+				account, _ = os.ReadFile(filepath.Join(seat.Dir, cassandraHandle+".json"))
+			}
+		}
+	}
+	looked := func() {
+		t.Helper()
+		for range 500 {
+			p.SetHouse(cassandraHandle) // Once it has registered.
+			if p.StateVersion(cassandraHandle) > 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("it never looked")
+	}
+	f.set(func() { f.kev = kev(1000) })
+	stop := start()
+	looked()
+	f.set(func() { f.kev = kev(1000, 2000) })
+	if got := reader.next(cassandraHandle); !strings.Contains(got.B, "CVE-2026-2000 ") {
+		t.Fatal(got.B)
+	}
+	stop()
+	// Published while it was away.
+	f.set(func() { f.kev = kev(1000, 2000, 3000) })
+	stop = start()
+	defer stop()
+	if got := reader.next(cassandraHandle); !strings.Contains(got.B, "CVE-2026-3000 ") {
+		t.Fatal("skipped or repeated:", got.B)
 	}
 }
 
@@ -366,7 +495,7 @@ func TestCassandraPostsInThePub(t *testing.T) {
 	p.run(cassandraHandle, v.Run)
 	// Give it a first look, so that what comes next is new.
 	for range 500 {
-		if _, err := os.Stat(filepath.Join(v.Seat.Dir, "cassandra-seen.json")); err == nil {
+		if p.StateVersion(cassandraHandle) > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

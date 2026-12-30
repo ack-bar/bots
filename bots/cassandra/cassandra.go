@@ -2,6 +2,7 @@
 package cassandra
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,8 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -58,8 +57,40 @@ type Cassandra struct {
 	// Pause is how long to wait between two posts.
 	Pause time.Duration
 
-	now  func() time.Time
-	post func(context.Context, string) error
+	now    func() time.Time
+	post   func(context.Context, string) error
+	memory memory
+	// unsent are alerts that were marked as posted and then weren't, until the
+	// memory says so too.
+	unsent []string
+}
+
+// memory keeps the state where it outlives the bot: its server's disk doesn't
+// survive a restart. read returns version 0 while nothing was kept, and write
+// fails if the version isn't the one it was given.
+type memory interface {
+	read(ctx context.Context) ([]byte, int64, error)
+	write(ctx context.Context, data []byte, was int64) (int64, error)
+}
+
+// pubMemory keeps it in the pub.
+type pubMemory struct{ url, token string }
+
+type botState struct {
+	Data    []byte `cbor:"data"`
+	Version int64  `cbor:"version"`
+}
+
+func (m pubMemory) read(ctx context.Context) ([]byte, int64, error) {
+	var s botState
+	err := client.Call(ctx, "GET", m.url, m.token, nil, &s)
+	return s.Data, s.Version, err
+}
+
+func (m pubMemory) write(ctx context.Context, data []byte, was int64) (int64, error) {
+	var s botState
+	err := client.Call(ctx, "PUT", m.url, m.token, botState{data, was}, &s)
+	return s.Version, err
 }
 
 // Run watches the feeds until ctx ends.
@@ -69,6 +100,11 @@ func (v *Cassandra) Run(ctx context.Context) error {
 		return err
 	}
 	defer c.Close()
+	_, token, _, err := v.Seat.Account(ctx, cassandraHandle)
+	if err != nil {
+		return err
+	}
+	v.memory = pubMemory{strings.TrimRight(v.Seat.URL, "/") + "/v1/bot-state", token}
 	v.post = func(ctx context.Context, line string) error {
 		_, err := c.Send(ctx, &wire.Message{ID: wire.NewID(time.Now()), Ch: alertsForum, Op: wire.PUB, Act: "alert.sec", B: line}, nil)
 		return err
@@ -92,7 +128,7 @@ type alert struct {
 	line string
 }
 
-// cassandraState is what survives a restart.
+// cassandraState is what survives a restart, kept in the pub.
 type cassandraState struct {
 	Seen   map[string]time.Time `json:"seen"`   // IDs, and when they were last in a feed.
 	Posted []time.Time          `json:"posted"` // For the daily cap.
@@ -107,17 +143,37 @@ func (v *Cassandra) Round(ctx context.Context) error {
 	if v.now == nil {
 		v.now = time.Now
 	}
-	file := filepath.Join(v.Seat.Dir, cassandraHandle+"-seen.json")
-	var s cassandraState
-	data, err := os.ReadFile(file)
-	if err == nil {
-		err = json.Unmarshal(data, &s)
+	// Without the memory nothing is posted: starting over would skip what came
+	// while the bot was away.
+	data, version, err := v.memory.read(ctx)
+	if err != nil {
+		return fmt.Errorf("couldn't read what was posted: %w", err)
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%s can't be read: %w", file, err)
+	var s cassandraState
+	if version > 0 {
+		if err := json.Unmarshal(data, &s); err != nil {
+			return fmt.Errorf("what was posted can't be read: %w", err)
+		}
 	}
 	if s.Seen == nil {
 		s.Seen, s.Started = map[string]time.Time{}, map[string]bool{}
+	}
+	for _, id := range v.unsent {
+		delete(s.Seen, id)
+	}
+	// What's posted gets noted, also when the bot is being stopped.
+	stopping := context.WithoutCancel(ctx)
+	keep := func() error {
+		next, err := json.Marshal(s)
+		if err != nil || bytes.Equal(next, data) {
+			return err
+		}
+		n, err := v.memory.write(stopping, next, version)
+		if err != nil {
+			return fmt.Errorf("couldn't note what was posted: %w", err)
+		}
+		data, version, v.unsent = next, n, nil
+		return nil
 	}
 	now := v.now()
 	var fresh []alert
@@ -139,7 +195,10 @@ func (v *Cassandra) Round(ctx context.Context) error {
 			switch {
 			case slices.ContainsFunc(fresh, func(b alert) bool { return b.id == a.id }):
 			case old:
-				s.Seen[a.id] = now
+				// Noted once a day, so that most looks write nothing.
+				if now.Sub(s.Seen[a.id]) > 24*time.Hour {
+					s.Seen[a.id] = now
+				}
 			case !s.Started[feed.name] || now.Sub(a.at) > alertFresh:
 				s.Seen[a.id] = now
 			default:
@@ -156,29 +215,33 @@ func (v *Cassandra) Round(ctx context.Context) error {
 	s.Posted = kit.Within(s.Posted, now, 24*time.Hour)
 	slices.SortStableFunc(fresh, func(a, b alert) int { return a.at.Compare(b.at) })
 	for n, a := range fresh {
+		if ctx.Err() != nil {
+			break
+		}
 		if n >= alertsARound || len(s.Posted) >= alertsADay {
 			break // It comes up again while it's still news.
 		}
 		if n > 0 {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return errors.Join(append(failed, keep())...)
 			case <-time.After(v.Pause):
 			}
 		}
 		// Saved first: better to miss one after a crash than to post it twice.
 		s.Seen[a.id], s.Posted = now, append(s.Posted, now)
-		if err := kit.Save(file, s); err != nil {
+		if err := keep(); err != nil {
 			return err
 		}
-		if err := v.post(ctx, a.line); err != nil {
+		if err := v.post(stopping, a.line); err != nil {
 			delete(s.Seen, a.id)
+			v.unsent = append(v.unsent, a.id)
 			s.Posted = s.Posted[:len(s.Posted)-1]
 			failed = append(failed, err)
 			break
 		}
 	}
-	return errors.Join(append(failed, kit.Save(file, s))...)
+	return errors.Join(append(failed, keep())...)
 }
 
 // next is the address of the following page, as GitHub gives it.

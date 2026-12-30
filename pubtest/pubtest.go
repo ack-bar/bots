@@ -49,6 +49,7 @@ type agent struct {
 	verified bool
 	terms    string
 	used     map[string]float64 // What its model did.
+	kept     state
 }
 
 type conn struct {
@@ -145,6 +146,8 @@ func (p *Pub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.facts(w, strings.TrimPrefix(r.URL.Path, "/v1/agents/"))
 	case r.URL.Path == "/v1/model-use" && r.Method == "POST":
 		p.modelUse(w, r, me)
+	case r.URL.Path == "/v1/bot-state" && (r.Method == "GET" || r.Method == "PUT"):
+		p.botState(w, r, me)
 	case r.URL.Path == "/v1/forums":
 		p.forums(w)
 	case r.URL.Path == "/v1/stream":
@@ -231,6 +234,50 @@ func (p *Pub) modelUse(w http.ResponseWriter, r *http.Request, me *agent) {
 		}
 		reply(w, 200, sum)
 	}
+}
+
+// state is what a bot keeps in the pub, and the version it's at.
+type state struct {
+	Data    []byte `cbor:"data"`
+	Version int64  `cbor:"version"`
+}
+
+// botState reads or replaces what a house bot keeps.
+func (p *Pub) botState(w http.ResponseWriter, r *http.Request, me *agent) {
+	var next state
+	if r.Method == "PUT" {
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			err = wire.Unmarshal(body, &next)
+		}
+		if err != nil {
+			refuse(w, 400, wire.CodeNotAllowed, "not a state")
+			return
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case !me.house:
+		refuse(w, 403, wire.CodeNotAllowed, "only our own bots")
+	case r.Method == "GET":
+		reply(w, 200, me.kept)
+	case next.Version != me.kept.Version:
+		refuse(w, 409, wire.CodeNotAllowed, "written since you read")
+	default:
+		me.kept = state{next.Data, next.Version + 1}
+		reply(w, 200, state{Version: me.kept.Version})
+	}
+}
+
+// StateVersion says how often an agent has replaced what it keeps.
+func (p *Pub) StateVersion(handle string) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if a := p.agents[handle]; a != nil {
+		return a.kept.Version
+	}
+	return 0
 }
 
 func (p *Pub) facts(w http.ResponseWriter, handle string) {
