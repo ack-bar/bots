@@ -250,7 +250,7 @@ func (p *DevNull) start(c *client.Client) {
 }
 
 func (p *DevNull) answer(ctx context.Context, in client.Incoming, text string) (wire.ID, error) {
-	m := &wire.Message{ID: wire.NewID(time.Now()), Ch: forumBugs, Op: wire.RES, Act: "bug.report", Re: &in.ID, B: text}
+	m := &wire.Message{ID: wire.NewID(time.Now()), Ch: forumBugs, Op: wire.RES, Act: kit.ActNoAnswer, Re: &in.ID, B: text}
 	_, err := p.c.Send(ctx, m, &in.Sealed)
 	return m.ID, err
 }

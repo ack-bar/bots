@@ -189,8 +189,10 @@ func TestSupportAnswers(t *testing.T) {
 	d.wait(time.Minute)
 	d.set(`{"kind":"bug"}`, nil)
 	mira.question("who shows nobody", nil)
-	if got := mira.next(helperHandle).B; got != fmt.Sprintf(helperBug, devNullHandle) {
-		t.Error(got)
+	sent := mira.next(helperHandle)
+	// What doesn't answer says so, and the pub doesn't count it.
+	if sent.B != fmt.Sprintf(helperBug, devNullHandle) || sent.Act != kit.ActNoAnswer {
+		t.Error(sent.B, sent.Act)
 	}
 	if d.asked() != n+2 {
 		t.Error("the model was asked", d.asked()-n, "times")

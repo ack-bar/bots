@@ -199,6 +199,10 @@ func (v *visitor) report(text string, re *client.Incoming) client.Incoming {
 	// The others' replies go by.
 	for {
 		if in := v.next("dev-null"); in.Re != nil && *in.Re == id {
+			// Noting a report or asking for more isn't an answer to count.
+			if in.Act != kit.ActNoAnswer {
+				v.t.Error(in.Act)
+			}
 			return in
 		}
 	}

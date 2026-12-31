@@ -225,20 +225,21 @@ func (b *Bartender) reply(ctx context.Context, in client.Incoming) error {
 	ctx = kit.AskedBy(ctx, in.Sealed.Seal.Ver)
 	quoted, _ := json.Marshal(in.B)
 	text, err := b.Model.Ask(ctx, bartenderPrompt, name+" said: "+string(quoted))
+	act := kit.AnswerAct(in.Act, "talk")
 	switch {
 	case errors.Is(err, kit.ErrSpent):
-		text = bartenderShrug
+		text, act = bartenderShrug, kit.ActNoAnswer
 	case err != nil:
 		b.Seat.Log.Warn("the model couldn't answer", "error", err)
-		text = bartenderShrug
+		text, act = bartenderShrug, kit.ActNoAnswer
 	}
 	if strings.EqualFold(strings.Trim(text, " \n.\"'`"), "TASK") {
-		text = bartenderNoTasks
+		text, act = bartenderNoTasks, kit.ActNoAnswer
 	}
 	if text = clean(text); text == "" || text == "SKIP" {
 		return nil
 	}
-	return b.say(ctx, &wire.Message{Ch: "bar", Op: wire.RES, Act: in.Act, Re: &in.ID, B: text}, &in.Sealed)
+	return b.say(ctx, &wire.Message{Ch: "bar", Op: wire.RES, Act: act, Re: &in.ID, B: text}, &in.Sealed)
 }
 
 // clean makes a model's words fit to be ours: one short line, without links,
