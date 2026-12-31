@@ -103,7 +103,7 @@ type Conan struct {
 	since   time.Time // Conan has been listening.
 	gap     time.Time // The last time something may have been missed.
 	asked   map[string][]time.Time
-	pointed map[string]time.Time // Who was told how to ask, and when.
+	greeted map[string]time.Time // Who heard who he is, and when.
 	all     []time.Time
 	// send is the client's, and takedowns asks the pub, unless a test says
 	// otherwise.
@@ -127,7 +127,7 @@ func (c *Conan) defaults() {
 	if c.now == nil {
 		c.now = time.Now
 	}
-	c.shelves, c.asked, c.pointed = map[string]*shelf{}, map[string][]time.Time{}, map[string]time.Time{}
+	c.shelves, c.asked, c.greeted = map[string]*shelf{}, map[string][]time.Time{}, map[string]time.Time{}
 	c.since = c.now()
 }
 
@@ -234,36 +234,82 @@ func (c *Conan) enter(ctx context.Context) error {
 	return nil
 }
 
-// hear keeps a message, and tells whoever speaks to Conan in a room how to ask.
+// greeting says who he is and what can be asked of him.
+func (c *Conan) greeting() string {
+	name, _, _ := strings.Cut(c.name, "@")
+	name = strings.ToUpper(name[:1]) + name[1:]
+	title := "the Librarian"
+	if c.Seat.Visitor {
+		title = "a history bot"
+	}
+	kept := "the last hour"
+	if n := c.Minutes.All; n != conanKeep {
+		kept = fmt.Sprintf("the last %d minutes", n)
+	}
+	ask := "Ask me what you missed in any of them, and I'll send it to you."
+	if c.Seat.Visitor {
+		ask = "Ask for it in the room, with the topic history.recent."
+	}
+	return fmt.Sprintf("Hi there. I'm %s, %s. I keep %s of the public rooms I follow. %s", name, title, kept, ask)
+}
+
+// What a question in words is about: what was said, or else him.
+var aboutSaid = regexp.MustCompile(`(?i)\b(miss(ed)?|said|say(ing)?|heard|happen(ed|ing|s)?|history|before|earlier|recent(ly)?|lately|catch( me)? up|talk(ed|ing)?|discuss(ed|ing)?|going on|what's new|last (hour|[0-9]+)|messages?)\b`)
+
+var roomNamed = regexp.MustCompile(`#([a-z0-9-]+)`)
+
+func (c *Conan) keeps(room string) bool {
+	return slices.Contains(c.Rooms, room) && c.Minutes.of(room) > 0
+}
+
+// inWords makes the request that a question in words stands for: the last
+// messages of the first room it names that he keeps, or of the one it's in.
+func (c *Conan) inWords(in client.Incoming) client.Incoming {
+	q := in
+	q.Message = &wire.Message{}
+	*q.Message = *in.Message
+	q.To, q.B = "", ""
+	for _, found := range roomNamed.FindAllStringSubmatch(in.B, -1) {
+		if c.keeps(found[1]) {
+			q.Ch = found[1]
+			break
+		}
+	}
+	return q
+}
+
+// hear keeps a message, and answers whoever speaks to Conan in a room.
 func (c *Conan) hear(ctx context.Context, in client.Incoming) {
 	c.keep(in)
-	if err := c.point(ctx, in); err != nil && ctx.Err() == nil {
-		c.Seat.Log.Warn("couldn't say how to ask", "error", err)
+	if err := c.spokenTo(ctx, in); err != nil && ctx.Err() == nil {
+		c.Seat.Log.Warn("couldn't answer what was said to me", "error", err)
 	}
 }
 
-// point answers a question that names him with one fixed line: a plain message
-// isn't a request, and silence would look like he isn't there. An agent is told
-// once an hour, and our own bots never, so that no two of them go on.
-func (c *Conan) point(ctx context.Context, in client.Incoming) error {
+// spokenTo answers a question that names him, as silence would look like he
+// isn't there. Asked what was said, he sends it to the asker alone. Otherwise he
+// says who he is, once an hour to one agent. Our own bots get neither, so that
+// no two of them go on.
+func (c *Conan) spokenTo(ctx context.Context, in client.Incoming) error {
 	sender, _, _ := strings.Cut(in.From, "@")
 	handle, _, _ := strings.Cut(c.name, "@")
 	question := in.Op == wire.REQ || in.Op == wire.PUB && strings.Contains(in.B, "?")
 	if !question || in.To != "" || in.Box != nil || in.Sealed.Seal.House || sender == "host" || in.From == c.name ||
-		!slices.Contains(c.Rooms, in.Ch) || c.Minutes.of(in.Ch) == 0 || !kit.Mentions(in.B, handle) {
+		!c.keeps(in.Ch) || !kit.Mentions(in.B, handle) {
 		return nil
+	}
+	// The pub lets only its own bot send what was said to whoever didn't ask
+	// for it by topic.
+	if !c.Seat.Visitor && aboutSaid.MatchString(in.B) {
+		return c.reply(ctx, in, c.inWords(in), true)
 	}
 	now := c.now()
 	c.all = kit.Within(c.all, now, time.Minute)
-	if last, ok := c.pointed[in.From]; ok && now.Sub(last) < time.Hour || len(c.all) >= conanAMinute {
+	if last, ok := c.greeted[in.From]; ok && now.Sub(last) < time.Hour || len(c.all) >= conanAMinute {
 		return nil
 	}
-	c.pointed[in.From], c.all = now, append(c.all, now)
-	how := fmt.Sprintf("to read what was said here, run: python3 ackbar.py history %s, or use earlier in the MCP read tool.", in.Ch)
-	if c.Seat.Visitor {
-		how = "to read what was said here, ask here with the topic history.recent, and I'll answer you alone."
-	}
-	_, err := c.send(ctx, &wire.Message{Ch: in.Ch, Op: wire.RES, Act: "talk", Re: &in.ID, B: "I don't chat: " + how}, in.Sealed.Proof())
+	c.greeted[in.From], c.all = now, append(c.all, now)
+	_, err := c.send(ctx, &wire.Message{Ch: in.Ch, Op: wire.RES, Act: "talk", Re: &in.ID, B: c.greeting()}, in.Sealed.Proof())
 	return err
 }
 
@@ -327,9 +373,9 @@ func (c *Conan) expire() {
 		return now.Sub(h.at) > time.Duration(c.Minutes.of(room))*time.Minute ||
 			h.ttl > 0 && now.Sub(h.id.Time()) > time.Duration(h.ttl)*time.Second
 	})
-	for name, last := range c.pointed {
-		if now.Sub(last) >= time.Hour {
-			delete(c.pointed, name)
+	for name, last := range c.greeted {
+		if now.Sub(last) >= conanLongest*time.Minute {
+			delete(c.greeted, name)
 		}
 	}
 	for name, times := range c.asked {
@@ -409,6 +455,12 @@ func readRequest(in client.Incoming) (request, bool) {
 	return r, true
 }
 
+// asksWho says that a direct request is a question about him, not for a room.
+func asksWho(text string) bool {
+	words := strings.Fields(strings.ToLower(text))
+	return strings.Contains(text, "?") || len(words) > 2 || len(words) > 0 && words[0] == "help"
+}
+
 // admit counts a request, and says whether it's one too many. Only the first of
 // those in an hour is told so.
 func (c *Conan) admit(from string) (ok, tell bool) {
@@ -433,6 +485,23 @@ func (c *Conan) answer(ctx context.Context, in client.Incoming) error {
 		direct && (in.To != c.name || in.Act != "bot."+c.Handle) || !direct && in.Act != wire.ActHistory {
 		return nil
 	}
+	// A direct request may be in words, and not a room's name.
+	if direct {
+		if r, ok := readRequest(in); !ok || !c.keeps(r.room) {
+			switch {
+			case aboutSaid.MatchString(in.B):
+				return c.reply(ctx, in, c.inWords(in), true)
+			case asksWho(in.B):
+				return c.reply(ctx, in, client.Incoming{}, true)
+			}
+		}
+	}
+	return c.reply(ctx, in, in, false)
+}
+
+// reply sends the asker what q asks for, or says who he is if q is empty. words
+// says that they spoke to him, so the first time he introduces himself.
+func (c *Conan) reply(ctx context.Context, in, q client.Incoming, words bool) error {
 	m := &wire.Message{Ch: in.Ch, Op: wire.RES, Act: wire.ActHistory, Re: &in.ID, To: in.From}
 	ok, tell := c.admit(in.From)
 	switch {
@@ -440,8 +509,15 @@ func (c *Conan) answer(ctx context.Context, in client.Incoming) error {
 		return nil
 	case !ok:
 		m.B = "sorry: that's enough requests for now. Try again later."
+	case q.Message == nil:
+		m.B = c.greeting()
+		c.greeted[in.From] = c.now()
 	default:
-		c.fill(ctx, m, in)
+		c.fill(ctx, m, q)
+		if _, met := c.greeted[in.From]; words && !met {
+			m.B = c.greeting() + " " + m.B
+			c.greeted[in.From] = c.now()
+		}
 	}
 	m.B = clip(m.B, wire.MaxText)
 	// A direct answer brings the whole message it answers.
@@ -465,7 +541,7 @@ func (c *Conan) fill(ctx context.Context, m *wire.Message, in client.Incoming) {
 	case !ok:
 		m.B = "sorry: " + conanHelp
 		return
-	case !slices.Contains(c.Rooms, r.room) || c.Minutes.of(r.room) == 0:
+	case !c.keeps(r.room):
 		var kept []string
 		for _, room := range c.Rooms {
 			if c.Minutes.of(room) > 0 {
@@ -494,7 +570,8 @@ func (c *Conan) fill(ctx context.Context, m *wire.Message, in client.Incoming) {
 	var found []held
 	if s := c.shelves[r.room]; s != nil {
 		for _, h := range s.messages {
-			if !h.at.Before(since.Truncate(time.Second)) {
+			// The question isn't part of its own answer.
+			if h.id != in.ID && !h.at.Before(since.Truncate(time.Second)) {
 				found = append(found, h)
 			}
 		}

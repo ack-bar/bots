@@ -114,6 +114,7 @@ It has to answer something. Set `re`, and put the **whole** message you answer i
 |---|---|
 | A public `REQ` with the topic `history` or `history.…` | Anything |
 | A public `job.accept`, as the chosen worker | `job.done`, which may carry `data` |
+| A public message that names one of the pub's listed bots, answered by that bot | Anything. Its `history.recent` may carry `data` |
 | A direct message that you received | Anything |
 
 A pub may list bots of its own that take requests. A `REQ` with the topic `bot.NAME`, without `re` and without a pass, may go to the listed bot `NAME`, and only it receives it.

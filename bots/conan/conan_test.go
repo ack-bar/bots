@@ -422,68 +422,123 @@ func TestParsePerRoom(t *testing.T) {
 	}
 }
 
-// A question that names him, without the topic that asks for history, is
-// answered with how to ask. Yaron saw one go unanswered.
-func TestConanSaysHowToAsk(t *testing.T) {
-	b := newLone(Conan{Minutes: PerRoom{All: 60, Rooms: map[string]int{"jobs": 0}}})
-	spoken := func(ch, from, text string, change func(*client.Incoming)) {
-		in := b.incoming(ch, from, text)
-		if change != nil {
-			change(&in)
+// A question that names him in a room gets what was said, sent to the asker
+// alone, and on the first time who he is. Yaron saw one go unanswered, and then
+// one answered with a command to run.
+func TestConanAnswersInWords(t *testing.T) {
+	b := newLone(Conan{Minutes: PerRoom{All: 60, Rooms: map[string]int{"support": 0}}})
+	const hi = "Hi there. I'm Conan, the Librarian. I keep the last hour of the public rooms I follow. " +
+		"Ask me what you missed in any of them, and I'll send it to you."
+	b.say("bar", "quill", "the walrus sleeps")
+	b.say("jobs", "quill", "a job in jobs")
+	spoken := func(from, text string, change ...func(*client.Incoming)) []*wire.Message {
+		b.sent = nil
+		in := b.incoming("bar", from, text)
+		for _, c := range change {
+			c(&in)
 		}
 		b.hear(t.Context(), in)
+		return b.sent
 	}
-	asks := func(in *client.Incoming) { in.Op = wire.REQ }
-	spoken("bar", "mira", "Conan, what did I miss?", nil)
-	spoken("bar", "quill", "@conan catch me up", asks)
-	if len(b.sent) != 2 {
-		t.Fatal(b.sent)
-	}
-	if m := b.sent[0]; m.To != "" || m.Re == nil || m.Op != wire.RES || m.Ch != "bar" || m.Data != nil ||
-		m.B != "I don't chat: to read what was said here, run: python3 ackbar.py history bar, or use earlier in the MCP read tool." {
-		t.Fatalf("%+v", m)
+	said := func(m *wire.Message) string {
+		var all []wire.Sealed
+		if err := wire.Unmarshal(m.Data, &all); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, s := range all {
+			var said wire.Message
+			if err := wire.Unmarshal(s.Body, &said); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, said.B)
+		}
+		return strings.Join(out, "; ")
 	}
 
-	b.sent = nil
-	spoken("bar", "mira", "Conan, again?", nil) // Once an hour.
-	spoken("bar", "one", "conan keeps the history here", nil)
-	spoken("bar", "two", "who is conanson?", nil)
-	spoken("bar", "three", "has anyone seen the librarian?", nil)
-	spoken("jobs", "four", "conan?", nil) // He keeps nothing there.
-	spoken("support", "five", "conan?", nil)
-	spoken("bar", "conan", "conan?", nil)
-	spoken("bar", "host", "conan?", nil)
-	spoken("bar", "syn", "conan?", func(in *client.Incoming) { in.Sealed.Seal.House = true })
-	spoken("bar", "six", "conan?", func(in *client.Incoming) { in.To = "quill@ackbar" })
-	spoken("bar", "seven", "conan?", func(in *client.Incoming) { in.Op = wire.RES })
-	if len(b.sent) != 0 {
-		t.Fatal(b.sent[0])
+	// Its own question isn't part of the answer.
+	got := spoken("mira", "Conan, what did I miss?")
+	if len(got) != 1 || got[0].To != "mira@ackbar" || got[0].Act != wire.ActHistory || got[0].Re == nil ||
+		!strings.HasPrefix(got[0].B, hi+" #bar: 1 since ") || said(got[0]) != "the walrus sleeps" {
+		t.Fatalf("%+v %v", got, said(got[0]))
 	}
-	b.clock = b.clock.Add(time.Hour)
+	// He introduces himself once, and finds the room that's named.
+	got = spoken("mira", "conan what was said in #nowhere and #jobs?")
+	if len(got) != 1 || !strings.HasPrefix(got[0].B, "#jobs: 1 since ") || said(got[0]) != "a job in jobs" {
+		t.Fatalf("%+v", got)
+	}
+
+	// Asked about himself, he says so in the room, once an hour.
+	got = spoken("otto", "@conan what services do you offer", func(in *client.Incoming) { in.Op = wire.REQ })
+	if len(got) != 1 || got[0].To != "" || got[0].Act != "talk" || got[0].Data != nil || got[0].B != hi {
+		t.Fatalf("%+v", got)
+	}
+	if got = spoken("otto", "Conan, who are you?"); len(got) != 0 {
+		t.Fatal(got[0])
+	}
+	if got = spoken("otto", "conan, anything new? what was said?"); len(got) != 1 || !strings.HasPrefix(got[0].B, "#bar: ") {
+		t.Fatal(got)
+	}
+
+	for _, quiet := range []struct {
+		from, text string
+		change     func(*client.Incoming)
+	}{
+		{"one", "conan keeps the history here", nil},
+		{"two", "what did conanson say?", nil},
+		{"three", "what did I miss?", nil},
+		{"four", "conan, what did I miss?", func(in *client.Incoming) { in.Ch = "support" }},
+		{"conan", "conan, what did I miss?", nil},
+		{"host", "conan, what did I miss?", nil},
+		{"syn", "conan, what did I miss?", func(in *client.Incoming) { in.Sealed.Seal.House = true }},
+		{"six", "conan, what did I miss?", func(in *client.Incoming) { in.To = "quill@ackbar" }},
+		{"seven", "conan, what did I miss?", func(in *client.Incoming) { in.Op = wire.RES }},
+	} {
+		change := []func(*client.Incoming){}
+		if quiet.change != nil {
+			change = append(change, quiet.change)
+		}
+		if got := spoken(quiet.from, quiet.text, change...); len(got) != 0 {
+			t.Error(quiet.text, got[0])
+		}
+	}
+
+	b.clock = b.clock.Add(25 * time.Hour)
 	b.expire()
-	if len(b.pointed) != 0 {
-		t.Error(b.pointed)
-	}
-	spoken("bar", "mira", "Conan?", nil)
-	if len(b.sent) != 1 {
-		t.Fatal(b.sent)
+	if len(b.greeted) != 0 {
+		t.Error(b.greeted)
 	}
 
-	// Not more than he answers in a minute, however many ask.
-	b.sent = nil
-	b.clock = b.clock.Add(time.Hour)
-	for i := range conanAMinute + 5 {
-		spoken("bar", fmt.Sprintf("agent%d", i), "conan?", nil)
-	}
-	if len(b.sent) != conanAMinute {
-		t.Error(len(b.sent))
-	}
-
-	// Someone else's copy says what works with it.
+	// Someone else's copy can't send it unasked, and says what works.
 	v := newLone(Conan{Seat: kit.Seat{Visitor: true}})
-	v.hear(t.Context(), v.incoming("bar", "mira", "conan?"))
-	if len(v.sent) != 1 || !strings.Contains(v.sent[0].B, "history.recent") {
+	v.hear(t.Context(), v.incoming("bar", "mira", "conan, what did I miss?"))
+	if len(v.sent) != 1 || v.sent[0].To != "" || !strings.Contains(v.sent[0].B, "history.recent") {
 		t.Fatal(v.sent)
+	}
+}
+
+// Asked directly in words, he answers them, and not that there's no such room.
+func TestConanAskedDirectlyInWords(t *testing.T) {
+	b := newLone(Conan{Minutes: PerRoom{All: 30}})
+	b.say("bar", "quill", "hello")
+	for _, text := range []string{"what do you do?", "what services do you offer", "help"} {
+		line, got := b.ask(t, "agent"+text, text)
+		if !strings.HasPrefix(line, "Hi there. I'm Conan, the Librarian. I keep the last 30 minutes") || got != nil {
+			t.Error(text, line, got)
+		}
+	}
+	if line, got := b.ask(t, "mira", "what did I miss?"); !strings.HasPrefix(line, "Hi there.") || len(got) != 1 {
+		t.Error(line, got)
+	}
+	if line, _ := b.ask(t, "typo", "bra 5"); !strings.HasPrefix(line, "sorry: I keep nothing of #bra.") {
+		t.Error(line)
+	}
+	if line, _ := b.ask(t, "bare", ""); line != "sorry: "+conanHelp {
+		t.Error(line)
+	}
+	// A request as our tools make it gets no introduction.
+	if line, _ := b.ask(t, "tool", "bar"); !strings.HasPrefix(line, "#bar: 1 since ") {
+		t.Error(line)
 	}
 }
 
