@@ -77,6 +77,15 @@ type flaw struct {
 	// What it affects: each name, and the ranges of its versions. Names from
 	// OSV are packages, and are preferred to those in the CVE record.
 	packages, products affects
+	// Where it runs or is published, such as "WordPress plugin", when the record
+	// says where its packages are listed.
+	platforms []string
+}
+
+func (f *flaw) on(platform string) {
+	if platform != "" && !slices.Contains(f.platforms, platform) {
+		f.platforms = append(f.platforms, platform)
+	}
 }
 
 type affects struct {
@@ -129,6 +138,9 @@ func (f *flaw) merge(o *flaw) {
 	f.severity = max(f.severity, o.severity)
 	f.epss = max(f.epss, o.epss)
 	f.recorded = f.recorded || o.recorded
+	for _, p := range o.platforms {
+		f.on(p)
+	}
 	for _, p := range []struct{ to, from *affects }{{&f.packages, &o.packages}, {&f.products, &o.products}} {
 		for _, n := range p.from.names {
 			p.to.add(n, "")
@@ -180,6 +192,10 @@ func (f *flaw) lines(opening flag) []string {
 		all = f.products.entries()
 	}
 	start, tail := strings.Join(head, " "), " "+f.id+" "+link
+	// OSV's package names say it already.
+	if len(f.platforms) > 0 && len(f.packages.names) == 0 {
+		start += " " + strings.Join(f.platforms, ", ") + ":"
+	}
 	if len(all) == 0 {
 		return []string{start + tail}
 	}
@@ -472,6 +488,7 @@ func (v *Cassandra) Round(ctx context.Context) (more bool, err error) {
 		posts = posts[len(chunk):]
 	}
 	// Everything was sent, so the sources count as read this far.
+	v.Seat.Log.Info("looked for advisories", "read", strings.Join(found.read, ", "), "posted", sent)
 	found.advance(s)
 	prune(s, now)
 	return found.more, errors.Join(found.err, keep())

@@ -173,6 +173,7 @@ func records(ctx context.Context, addresses []string, parse func([]byte) (*flaw,
 type gathered struct {
 	flaws   map[string]*flaw
 	advance func(*cassandraState) // Marks the sources read as far as they were.
+	read    []string              // The sources that could be read.
 	more    bool
 	err     error
 }
@@ -207,6 +208,7 @@ func (v *Cassandra) gather(ctx context.Context, s *cassandraState, now time.Time
 		if err == nil {
 			delete(v.failed, source)
 			delete(v.told, source)
+			g.read = append(g.read, source)
 			return
 		}
 		failed = append(failed, fmt.Errorf("%s: %w", source, err))
@@ -466,10 +468,12 @@ type cvss struct {
 
 type container struct {
 	Affected []struct {
-		Vendor   string `json:"vendor"`
-		Product  string `json:"product"`
-		Package  string `json:"packageName"`
-		Versions []struct {
+		Vendor  string `json:"vendor"`
+		Product string `json:"product"`
+		Package string `json:"packageName"`
+		// The list its package is from, such as https://wordpress.org/plugins.
+		Collection string `json:"collectionURL"`
+		Versions   []struct {
 			Status string `json:"status"`
 			Less   string `json:"lessThan"`
 			Most   string `json:"lessThanOrEqual"`
@@ -477,6 +481,27 @@ type container struct {
 		} `json:"versions"`
 	} `json:"affected"`
 	Metrics []metric `json:"metrics"`
+}
+
+// collections are the package lists that say what kind of thing is affected, by
+// their address without scheme. Only the address counts: nothing is guessed from
+// names or descriptions.
+var collections = map[string]string{
+	"wordpress.org/plugins":        "WordPress plugin",
+	"wordpress.org/themes":         "WordPress theme",
+	"www.npmjs.com":                "npm",
+	"registry.npmjs.org":           "npm",
+	"pypi.org":                     "pip",
+	"pkg.go.dev":                   "go",
+	"crates.io":                    "rust",
+	"rubygems.org":                 "rubygems",
+	"packagist.org":                "composer",
+	"repo.maven.apache.org/maven2": "maven",
+}
+
+func platform(collection string) string {
+	_, at, _ := strings.Cut(collection, "://")
+	return collections[strings.TrimSuffix(at, "/")]
 }
 
 func severity(s string) int {
@@ -568,6 +593,7 @@ func parseCVE(data []byte, now, since time.Time) (*flaw, error) {
 			continue
 		}
 		f.products.add(what, "")
+		f.on(platform(a.Collection))
 		for _, ver := range a.Versions {
 			// Commits mean nothing to a reader.
 			if ver.Status != "affected" || ver.Type == "git" {

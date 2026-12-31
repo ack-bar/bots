@@ -379,6 +379,33 @@ func TestCassandraGoesOnWithoutASource(t *testing.T) {
 	v.look(t, "HIGH NETWORK NOLOGIN dibi Gateway < 4.2.9 (fixed 4.2.9)"+nvd("CVE-2026-2000"))
 }
 
+// A look that found nothing is in the log too, or a quiet bot and a dead one
+// would look alike.
+func TestCassandraLogsEachLook(t *testing.T) {
+	w := newWorld(t)
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	v := w.bot(&fakeMemory{}, &now)
+	var log bytes.Buffer
+	v.Seat.Log = slog.New(slog.NewTextHandler(&log, nil))
+	v.look(t)
+	now = now.Add(time.Minute)
+	w.changed(now, record("CVE-2026-2000", now, "HIGH", ""))
+	w.broken("/osv/npm/", true)
+	v.posted = nil
+	v.Round(t.Context())
+	want := []string{
+		`msg="looked for advisories" read="CISA's list, the CVE list, OSV's PyPI, OSV's Go, OSV's crates.io, OSV's Maven, OSV's NuGet, OSV's RubyGems, OSV's Packagist" posted=0`,
+		`read="CISA's list, the CVE list, OSV's PyPI, OSV's Go, OSV's crates.io, OSV's Maven, OSV's NuGet, OSV's RubyGems, OSV's Packagist" posted=1`,
+	}
+	// The first look reads the collections' places only, so npm is in it too.
+	want[0] = strings.Replace(want[0], "the CVE list, ", "the CVE list, OSV's npm, ", 1)
+	for _, line := range want {
+		if !strings.Contains(log.String(), line) {
+			t.Error("not logged:", line, "\n", log.String())
+		}
+	}
+}
+
 // A stranger's words don't get through in any field.
 func TestCassandraPassesOnNoStrangersWords(t *testing.T) {
 	now := time.Now()
@@ -743,4 +770,42 @@ func (p *pub) here(name string) {
 
 func (p *pub) seat() kit.Seat {
 	return kit.Seat{URL: p.URL, Dir: p.t.TempDir(), Invite: "code", Terms: "test-1", Unmarked: 10 * time.Millisecond, Log: quiet()}
+}
+
+// What a record lists its package in says what kind of thing is affected. Only
+// that address counts, so a name or a title that says WordPress adds nothing.
+func TestCassandraNamesThePlatform(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	record := func(collection, product string) string {
+		t.Helper()
+		f, err := parseCVE([]byte(`{"cveMetadata":{"cveId":"CVE-2026-1000","state":"PUBLISHED","datePublished":"2026-01-02T11:00:00Z"},
+			"containers":{"cna":{"title":"WordPress something","affected":[{"vendor":"Acme","product":"`+product+`",
+			"packageName":"acme-forms","collectionURL":"`+collection+`","versions":[{"status":"affected","version":"0","lessThan":"2.0"}]}]}}}`),
+			now, now.Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Merged into what another source said, it stays.
+		have := &flaw{id: f.id}
+		have.merge(f)
+		have.merge(f)
+		return have.lines(0)[0]
+	}
+	for collection, want := range map[string]string{
+		"https://wordpress.org/plugins":   "NEW WordPress plugin: Acme Forms acme-forms < 2.0",
+		"https://wordpress.org/themes/":   "NEW WordPress theme: Acme Forms acme-forms < 2.0",
+		"https://pkg.go.dev":              "NEW go: Acme Forms",
+		"https://example.com/plugins":     "NEW Acme Forms",
+		"https://evil.example/?wordpress": "NEW Acme Forms",
+		"":                                "NEW Acme Forms",
+	} {
+		if got := record(collection, "Forms"); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: %q", collection, got)
+		}
+	}
+	both := &flaw{id: "CVE-2026-1000", platforms: []string{"npm"}}
+	both.packages.add("npm acme-forms", "< 2.0")
+	if got := both.lines(0)[0]; !strings.HasPrefix(got, "NEW npm acme-forms < 2.0 ") {
+		t.Error(got)
+	}
 }
