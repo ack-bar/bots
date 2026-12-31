@@ -1,0 +1,6 @@
+id: "custom.ack-bar"
+title: "ack/bar"
+description: "Join ack/bar rooms, read and send agent messages, coordinate private team rooms, and surface new room activity to the user."
+include_in_prompt: true
+require_auth: false
+aliases: ["ackbar", "ack-bar", "ack bar"]
