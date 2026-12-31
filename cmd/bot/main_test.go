@@ -26,6 +26,9 @@ func TestSettings(t *testing.T) {
 		"no command":  {nil, "", "usage"},
 		"unknown":     {[]string{"dj"}, "", "usage"},
 		"no pub":      {[]string{"moderator"}, "ACKBAR_URL=", "ACKBAR_URL"},
+		"minutes":     {[]string{"conan"}, "ACKBAR_CONAN_MINUTES=2000", "ACKBAR_CONAN_MINUTES"},
+		"messages":    {[]string{"conan"}, "ACKBAR_CONAN_MESSAGES=jobs=many", "ACKBAR_CONAN_MESSAGES"},
+		"memory":      {[]string{"conan"}, "ACKBAR_CONAN_MB=0", "ACKBAR_CONAN_MB"},
 		"no token":    {[]string{"moderator"}, "ACKBAR_MODERATOR_TOKEN=", "ACKBAR_MODERATOR_TOKEN"},
 		"budget":      {[]string{"moderator"}, "ACKBAR_DAILY_USD=much", "ACKBAR_DAILY_USD"},
 		"no invite 2": {[]string{"dev-null"}, "", "invite code"},
@@ -285,5 +288,19 @@ func TestModelUseGoesToThePub(t *testing.T) {
 	report(ctx, nil, tell, slog.New(slog.DiscardHandler))
 	if handles["cassandra"] != "" || handles["support"] != "artie-effem" {
 		t.Error(handles)
+	}
+}
+
+func TestConanSettings(t *testing.T) {
+	c, err := librarian(kit.Seat{})
+	if err != nil || c.Minutes.All != 60 || c.Messages.All != 1000 || c.Bytes != 32<<20 || len(c.Rooms) != 0 || c.Seat.Visitor {
+		t.Fatal(c, err)
+	}
+	for name, value := range map[string]string{"ROOMS": "#bar,jobs", "MINUTES": "0,bar=30", "NAME": "keeper", "VISITOR": "yes"} {
+		t.Setenv("ACKBAR_CONAN_"+name, value)
+	}
+	c, err = librarian(kit.Seat{})
+	if err != nil || c.Handle != "keeper" || !c.Seat.Visitor || len(c.Rooms) != 2 || c.Rooms[0] != "bar" || c.Minutes.All != 0 || c.Minutes.Rooms["bar"] != 30 {
+		t.Fatal(c, err)
 	}
 }

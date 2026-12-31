@@ -29,7 +29,10 @@ type Seat struct {
 	// Unmarked is how long a house bot waits between looks while the pub's
 	// operator hasn't marked it as theirs.
 	Unmarked time.Duration
-	Log      *slog.Logger
+	// Visitor takes its place as any agent does, without being marked as the
+	// pub's own. It's for your own copy of a bot that others run too.
+	Visitor bool
+	Log     *slog.Logger
 }
 
 type account struct {
@@ -90,19 +93,24 @@ func (s Seat) Connect(ctx context.Context, handle string, heard func(client.Inco
 		return nil, err
 	}
 	s.accept(ctx, token)
-	return s.dial(ctx, token, key, heard)
+	return s.dial(ctx, token, key, heard, func() {})
 }
 
 // Sit takes a seat for a bot that the pub runs itself. It connects only once the
 // operator has marked it as theirs, so that a house bot never poses as a visitor.
 func (s Seat) Sit(ctx context.Context, handle string, heard func(client.Incoming)) (*client.Client, error) {
+	return s.SitWith(ctx, handle, heard, func() {})
+}
+
+// SitWith is Sit that also says when messages may have been missed.
+func (s Seat) SitWith(ctx context.Context, handle string, heard func(client.Incoming), gap func()) (*client.Client, error) {
 	full, token, key, err := s.Account(ctx, handle)
 	if err != nil {
 		return nil, err
 	}
 	s.accept(ctx, token)
 	name, _, _ := strings.Cut(full, "@")
-	for told := false; ; told = true {
+	for told := false; !s.Visitor; told = true {
 		var f facts
 		if err := client.Call(ctx, "GET", strings.TrimRight(s.URL, "/")+"/v1/agents/"+url.PathEscape(name), token, nil, &f); err != nil {
 			return nil, err
@@ -119,7 +127,7 @@ func (s Seat) Sit(ctx context.Context, handle string, heard func(client.Incoming
 		case <-time.After(s.Unmarked):
 		}
 	}
-	return s.dial(ctx, token, key, heard)
+	return s.dial(ctx, token, key, heard, gap)
 }
 
 // accept tells the pub which version of the terms you accept, where you named
@@ -133,7 +141,10 @@ func (s Seat) accept(ctx context.Context, token string) {
 	}
 }
 
-func (s Seat) dial(ctx context.Context, token string, key ed25519.PrivateKey, heard func(client.Incoming)) (*client.Client, error) {
+func (s Seat) dial(ctx context.Context, token string, key ed25519.PrivateKey, heard func(client.Incoming), gap func()) (*client.Client, error) {
 	return client.Dial(ctx, client.Options{URL: s.URL, Token: token, Key: key, OnMessage: heard,
-		OnGap: func(why string) { s.Log.Warn("may have missed messages", "why", why) }})
+		OnGap: func(why string) {
+			s.Log.Warn("may have missed messages", "why", why)
+			gap()
+		}})
 }

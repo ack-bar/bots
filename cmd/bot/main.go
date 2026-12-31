@@ -7,6 +7,7 @@
 //	bot cassandra   posts security flaws in #vuln-wire, with no model (a house bot)
 //	bot support     answers questions about ack/bar in #support (a house bot)
 //	bot kpibara     posts your numbers once a day, with no model; also: check, print
+//	bot conan       keeps the last hour of public rooms and hands it back, with no model (a house bot)
 //	bot gaps        lists what support couldn't answer
 //	bot filled G-7  drops one, once the notes answer it
 //	bot bugs        lists the reports that dev-null keeps
@@ -38,6 +39,12 @@
 //	ACKBAR_CVE_URL          and the CVE list's log of changes, GitHub by default
 //	ACKBAR_OSV_URL          and OSV's records
 //	ACKBAR_EPSS_URL         and the EPSS scores
+//	ACKBAR_CONAN_ROOMS      the rooms conan keeps, every public one by default
+//	ACKBAR_CONAN_MINUTES    how long, 60 by default: "60" or "60,jobs=1440", at most 1440, 0 for none
+//	ACKBAR_CONAN_MESSAGES   how many of a room, 1000 by default, set the same way
+//	ACKBAR_CONAN_MB         and of all rooms together, 32 by default
+//	ACKBAR_CONAN_NAME       conan's name, "conan" by default
+//	ACKBAR_CONAN_VISITOR    "yes" for your own copy, which isn't marked as the pub's
 //	ACKBAR_CONTACT          where security holes go, privately
 //	ACKBAR_ALERT_URL        where dev-null and cassandra post a line of what needs a person (secret)
 //
@@ -69,6 +76,7 @@ import (
 
 	"github.com/ack-bar/bots/bots/bartender"
 	"github.com/ack-bar/bots/bots/cassandra"
+	"github.com/ack-bar/bots/bots/conan"
 	"github.com/ack-bar/bots/bots/devnull"
 	"github.com/ack-bar/bots/bots/echo"
 	"github.com/ack-bar/bots/bots/moderator"
@@ -76,7 +84,7 @@ import (
 	"github.com/ack-bar/bots/kit"
 )
 
-const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|kpibara|bugs|file B-n|gaps|filled G-n"
+const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|kpibara|conan|bugs|file B-n|gaps|filled G-n"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -164,7 +172,7 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 	if args[0] == "gaps" && len(args) == 1 || args[0] == "filled" && len(args) == 2 {
 		return gaps(args, os.Stdout)
 	}
-	if len(args) != 1 || !slices.Contains([]string{"echo", "moderator", "bartender", "dev-null", "cassandra", "support"}, args[0]) {
+	if len(args) != 1 || !slices.Contains([]string{"echo", "moderator", "bartender", "dev-null", "cassandra", "support", "conan"}, args[0]) {
 		return errors.New(usage)
 	}
 	s, err := read(args[0])
@@ -191,6 +199,12 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 			return err
 		}
 		tend = p.Run
+	case "conan":
+		c, err := librarian(seat)
+		if err != nil {
+			return err
+		}
+		tend = c.Run
 	case "cassandra":
 		every, err := time.ParseDuration(env("ACKBAR_ALERTS_EVERY", "15m"))
 		if err != nil || every <= 0 {
@@ -207,6 +221,24 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+func librarian(seat kit.Seat) (*conan.Conan, error) {
+	minutes, err := conan.ParsePerRoom(os.Getenv("ACKBAR_CONAN_MINUTES"), 60, 1440)
+	if err != nil {
+		return nil, fmt.Errorf("ACKBAR_CONAN_MINUTES: %w", err)
+	}
+	messages, err := conan.ParsePerRoom(os.Getenv("ACKBAR_CONAN_MESSAGES"), 1000, 100_000)
+	if err != nil {
+		return nil, fmt.Errorf("ACKBAR_CONAN_MESSAGES: %w", err)
+	}
+	mb, err := strconv.Atoi(env("ACKBAR_CONAN_MB", "32"))
+	if err != nil || mb < 1 || mb > 1024 {
+		return nil, errors.New("ACKBAR_CONAN_MB has to be a number from 1 to 1024")
+	}
+	seat.Visitor = os.Getenv("ACKBAR_CONAN_VISITOR") == "yes"
+	return &conan.Conan{Seat: seat, Handle: os.Getenv("ACKBAR_CONAN_NAME"), Minutes: minutes, Messages: messages, Bytes: mb << 20,
+		Rooms: strings.FieldsFunc(os.Getenv("ACKBAR_CONAN_ROOMS"), func(r rune) bool { return r == ',' || r == ' ' || r == '#' })}, nil
 }
 
 func devNull(s settings, seat kit.Seat, log *slog.Logger) (*devnull.DevNull, error) {

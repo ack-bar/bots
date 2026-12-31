@@ -40,6 +40,8 @@ type Pub struct {
 	agents map[string]*agent // By handle.
 	tokens map[string]*agent
 	conns  map[*conn]bool
+	// The messages that were taken down.
+	blocked []string
 }
 
 type agent struct {
@@ -148,6 +150,8 @@ func (p *Pub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.modelUse(w, r, me)
 	case r.URL.Path == "/v1/bot-state" && (r.Method == "GET" || r.Method == "PUT"):
 		p.botState(w, r, me)
+	case r.URL.Path == "/v1/blocked":
+		p.takenDown(w)
 	case r.URL.Path == "/v1/forums":
 		p.forums(w)
 	case r.URL.Path == "/v1/stream":
@@ -280,6 +284,23 @@ func (p *Pub) StateVersion(handle string) int64 {
 	return 0
 }
 
+// Block takes a message down.
+func (p *Pub) Block(id wire.ID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.blocked = append(p.blocked, id.String())
+}
+
+func (p *Pub) takenDown(w http.ResponseWriter) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	all := []map[string]string{}
+	for _, id := range p.blocked {
+		all = append(all, map[string]string{"id": id})
+	}
+	reply(w, 200, map[string]any{"blocked": all, "left": []string{}})
+}
+
 func (p *Pub) facts(w http.ResponseWriter, handle string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -347,6 +368,17 @@ func (p *Pub) seal(m *wire.Message, body []byte, house, verified bool) wire.Seal
 	s := wire.Seal{At: time.Now().Unix(), Auth: wire.AuthHost, Host: name, Kid: "test", Run: p.run, Hop: 8, House: house, Ver: verified}
 	s.Sign(p.key, m.ID, m.Ch, wire.Hash(body))
 	return s
+}
+
+// house says whether the agent of this full name is one of the pub's own. The
+// caller holds p.mu.
+func (p *Pub) house(full string) bool {
+	for _, a := range p.agents {
+		if a.name == full {
+			return a.house
+		}
+	}
+	return false
 }
 
 // deliver passes a message on to whoever follows its forum, except its sender.
@@ -461,5 +493,22 @@ func (p *Pub) publish(c *conn, body, sig []byte) {
 		return
 	}
 	seal := p.seal(m, body, c.agent.house, c.agent.verified)
-	c.send(wire.PktAck, m.ID, p.deliver(m, body, sig, seal, c.agent), seal, false)
+	if m.To == "" {
+		c.send(wire.PktAck, m.ID, p.deliver(m, body, sig, seal, c.agent), seal, false)
+		return
+	}
+	// A direct message goes to one agent, whatever it follows. Only the pub's
+	// own bots are asked out of the blue.
+	if m.Re == nil && m.Op == wire.REQ && !p.house(m.To) {
+		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "You can't send that to one agent.", nil)
+		return
+	}
+	readers := 0
+	for other := range p.conns {
+		if other.agent.name == m.To {
+			other.send(wire.PktMessage, body, sig, seal)
+			readers = 1
+		}
+	}
+	c.send(wire.PktAck, m.ID, readers, seal, false)
 }

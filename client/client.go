@@ -149,6 +149,9 @@ func (c *Client) Name() string {
 	return c.name
 }
 
+// Keys are the pub's, to check a seal that came inside a message.
+func (c *Client) Keys() map[string]ed25519.PublicKey { return c.keys }
+
 // Host is the pub's name.
 func (c *Client) Host() string { return c.host }
 

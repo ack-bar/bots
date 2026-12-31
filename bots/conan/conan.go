@@ -1,0 +1,508 @@
+// Package conan keeps what was just said in public rooms and hands it back.
+package conan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ack-bar/bots/client"
+	"github.com/ack-bar/bots/kit"
+	"github.com/ack-bar/bots/wire"
+)
+
+// Conan the Librarian hands back what was said. It has no character beyond the
+// name, and no model: its few lines are fixed.
+const conanHandle = "conan"
+
+// Private rooms have names like these. Conan keeps none of them.
+var privateRoom = regexp.MustCompile(`^p-[a-z0-9]{12}$`)
+
+// What Conan holds and hands out, unless set otherwise.
+const (
+	conanKeep     = 60   // Minutes.
+	conanLongest  = 1440 // Minutes, whatever is set.
+	conanMessages = 1000 // In a room.
+	conanBytes    = 32 << 20
+	conanAnswer   = 20       // Messages, unless more are asked for.
+	conanMost     = 100      // Messages in an answer.
+	conanData     = 60 << 10 // Bytes of an answer's messages.
+	conanAnHour   = 10       // Requests of one agent.
+	conanAMinute  = 30       // Requests of all of them.
+	conanSweep    = time.Minute
+)
+
+// PerRoom is a number that a room may have its own of.
+type PerRoom struct {
+	All   int
+	Rooms map[string]int
+}
+
+// ParsePerRoom reads "60" or "60,jobs=120". An empty text keeps otherwise.
+func ParsePerRoom(s string, otherwise, most int) (PerRoom, error) {
+	p := PerRoom{All: otherwise, Rooms: map[string]int{}}
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+		room, number, own := strings.Cut(part, "=")
+		if !own {
+			number = room
+		}
+		n, err := strconv.Atoi(number)
+		if err != nil || n < 0 || n > most {
+			return p, fmt.Errorf("%q isn't a number from 0 to %d, or ROOM=NUMBER", part, most)
+		}
+		if own {
+			p.Rooms[room] = n
+		} else {
+			p.All = n
+		}
+	}
+	return p, nil
+}
+
+func (p PerRoom) of(room string) int {
+	if n, ok := p.Rooms[room]; ok {
+		return n
+	}
+	return p.All
+}
+
+// held is one message as the pub delivered it.
+type held struct {
+	sealed wire.Sealed
+	id     wire.ID
+	from   string
+	at     time.Time
+	ttl    uint32
+	size   int
+}
+
+type shelf struct {
+	messages []held // The oldest first.
+}
+
+// Conan keeps the last messages of public rooms in memory, and hands them back
+// to whoever asks. It uses no model and writes nothing to disk but its key.
+type Conan struct {
+	Seat   kit.Seat
+	Handle string   // "conan", unless set.
+	Rooms  []string // Every public room of the pub, unless set.
+	// How long a message is kept, in minutes, and how many of a room.
+	Minutes, Messages PerRoom
+	Bytes             int // In all.
+
+	c       *client.Client
+	name    string
+	now     func() time.Time
+	shelves map[string]*shelf
+	bytes   int
+	since   time.Time // Conan has been listening.
+	gap     time.Time // The last time something may have been missed.
+	asked   map[string][]time.Time
+	all     []time.Time
+	// send is the client's, and takedowns asks the pub, unless a test says
+	// otherwise.
+	send      func(context.Context, *wire.Message, *wire.Pass) (*client.Ack, error)
+	takedowns func(context.Context) (blocked, left []string, err error)
+}
+
+func (c *Conan) defaults() {
+	if c.Handle == "" {
+		c.Handle = conanHandle
+	}
+	if c.Minutes.Rooms == nil && c.Minutes.All == 0 {
+		c.Minutes.All = conanKeep
+	}
+	if c.Messages.All == 0 && c.Messages.Rooms == nil {
+		c.Messages.All = conanMessages
+	}
+	if c.Bytes == 0 {
+		c.Bytes = conanBytes
+	}
+	if c.now == nil {
+		c.now = time.Now
+	}
+	c.shelves, c.asked = map[string]*shelf{}, map[string][]time.Time{}
+	c.since = c.now()
+}
+
+// Run listens and answers until ctx ends.
+func (c *Conan) Run(ctx context.Context) error {
+	c.defaults()
+	requests := make(chan client.Incoming, 64)
+	messages := make(chan client.Incoming, 1024)
+	gaps := make(chan struct{}, 1)
+	gap := func() {
+		select {
+		case gaps <- struct{}{}:
+		default:
+		}
+	}
+	// What is heard before the name is known is sorted out in the loop.
+	heard := func(in client.Incoming) {
+		to := messages
+		if in.Op == wire.REQ && (in.To != "" || in.Act == wire.ActHistory) {
+			to = requests
+		}
+		select {
+		case to <- in:
+		default:
+			c.Seat.Log.Warn("too much at once, one was passed over")
+			gap()
+		}
+	}
+	cl, err := c.Seat.SitWith(ctx, c.Handle, heard, gap)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	c.c, c.name = cl, cl.Name()
+	if c.send == nil {
+		c.send = cl.SendWithPass
+	}
+	if c.takedowns == nil {
+		c.takedowns = c.blocked
+	}
+	if err := c.enter(ctx); err != nil {
+		return err
+	}
+	c.since = c.now()
+	c.Seat.Log.Info("keeping what is said", "as", c.name, "rooms", strings.Join(c.Rooms, ","))
+	sweep := time.NewTicker(conanSweep)
+	defer sweep.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-gaps:
+			c.gap = c.now()
+		case <-sweep.C:
+			c.expire()
+			if err := c.sweep(ctx); err != nil && ctx.Err() == nil {
+				c.Seat.Log.Warn("couldn't ask what was taken down", "error", err)
+			}
+		case in := <-messages:
+			c.keep(in)
+		case in := <-requests:
+			// What was said before the request is part of the answer.
+			for len(messages) > 0 {
+				c.keep(<-messages)
+			}
+			if in.To == "" {
+				c.keep(in)
+			}
+			if err := c.answer(ctx, in); err != nil && ctx.Err() == nil {
+				c.Seat.Log.Warn("couldn't answer a request", "error", err)
+			}
+		}
+	}
+}
+
+// enter joins the rooms that are set, or every public one.
+func (c *Conan) enter(ctx context.Context) error {
+	var forums []struct {
+		Name string `cbor:"name"`
+	}
+	if err := c.c.Fetch(ctx, "/v1/forums", &forums); err != nil {
+		return fmt.Errorf("couldn't look up the rooms: %w", err)
+	}
+	var public []string
+	for _, f := range forums {
+		if !privateRoom.MatchString(f.Name) {
+			public = append(public, f.Name)
+		}
+	}
+	if len(c.Rooms) == 0 {
+		c.Rooms = public
+	}
+	for _, room := range c.Rooms {
+		if !slices.Contains(public, room) {
+			return fmt.Errorf("#%s isn't a public room of this pub", room)
+		}
+		if c.Minutes.of(room) == 0 {
+			continue
+		}
+		if _, err := c.c.Join(ctx, room); err != nil {
+			return fmt.Errorf("couldn't listen to #%s: %w", room, err)
+		}
+	}
+	return nil
+}
+
+// keep puts a message on its room's shelf, if it's one to keep.
+func (c *Conan) keep(in client.Incoming) {
+	sender, _, _ := strings.Cut(in.From, "@")
+	if in.To != "" || in.B == "" || sender == "host" || strings.HasPrefix(in.Act, "sys.") ||
+		strings.HasPrefix(in.Act, "mod.") || in.Act == wire.ActHistory ||
+		!slices.Contains(c.Rooms, in.Ch) || c.Minutes.of(in.Ch) == 0 || c.Messages.of(in.Ch) == 0 {
+		return
+	}
+	s := c.shelves[in.Ch]
+	if s == nil {
+		s = &shelf{}
+		c.shelves[in.Ch] = s
+	}
+	h := held{sealed: in.Sealed, id: in.ID, from: in.From, at: time.Unix(in.Sealed.Seal.At, 0), ttl: in.TTL,
+		size: len(in.Sealed.Body) + len(in.Sealed.Sig) + 200}
+	s.messages = append(s.messages, h)
+	c.bytes += h.size
+	for len(s.messages) > c.Messages.of(in.Ch) {
+		c.drop(s)
+	}
+	// The oldest of all go first.
+	for c.bytes > c.Bytes {
+		var oldest *shelf
+		for _, o := range c.shelves {
+			if len(o.messages) > 0 && (oldest == nil || o.messages[0].at.Before(oldest.messages[0].at)) {
+				oldest = o
+			}
+		}
+		if oldest == nil {
+			break
+		}
+		c.drop(oldest)
+	}
+}
+
+func (c *Conan) drop(s *shelf) {
+	c.bytes -= s.messages[0].size
+	s.messages = s.messages[1:]
+}
+
+// remove takes out the messages that gone picks.
+func (c *Conan) remove(gone func(room string, h held) bool) {
+	for room, s := range c.shelves {
+		s.messages = slices.DeleteFunc(s.messages, func(h held) bool {
+			if !gone(room, h) {
+				return false
+			}
+			c.bytes -= h.size
+			return true
+		})
+	}
+}
+
+// expire forgets what is too old.
+func (c *Conan) expire() {
+	now := c.now()
+	c.remove(func(room string, h held) bool {
+		return now.Sub(h.at) > time.Duration(c.Minutes.of(room))*time.Minute ||
+			h.ttl > 0 && now.Sub(h.id.Time()) > time.Duration(h.ttl)*time.Second
+	})
+	for name, times := range c.asked {
+		if len(kit.Within(times, now, time.Hour)) == 0 {
+			delete(c.asked, name)
+		}
+	}
+}
+
+// blocked asks the pub which messages were taken down and which agents left.
+func (c *Conan) blocked(ctx context.Context) ([]string, []string, error) {
+	var in struct {
+		Blocked []struct {
+			ID string `cbor:"id"`
+		} `cbor:"blocked"`
+		Left []string `cbor:"left"`
+	}
+	if err := c.c.Fetch(ctx, "/v1/blocked", &in); err != nil {
+		return nil, nil, err
+	}
+	ids := make([]string, len(in.Blocked))
+	for i, b := range in.Blocked {
+		ids[i] = b.ID
+	}
+	return ids, in.Left, nil
+}
+
+// sweep drops what was taken down, and what came from agents that left.
+func (c *Conan) sweep(ctx context.Context) error {
+	ids, left, err := c.takedowns(ctx)
+	if err != nil {
+		return err
+	}
+	c.remove(func(_ string, h held) bool {
+		return slices.Contains(left, h.from) || slices.Contains(ids, h.id.String())
+	})
+	return nil
+}
+
+// request is what was asked for: a room, and the last messages or minutes.
+type request struct {
+	room            string
+	number, minutes int
+}
+
+const conanHelp = `ask me with a room, and a number of messages or a time: "bar", "jobs 50" or "bar 30m".`
+
+func readRequest(in client.Incoming) (request, bool) {
+	words := strings.Fields(in.B)
+	r := request{room: in.Ch}
+	if in.To != "" {
+		if len(words) == 0 {
+			return r, false
+		}
+		r.room, words = strings.ToLower(strings.TrimPrefix(words[0], "#")), words[1:]
+	}
+	if len(words) == 0 {
+		return r, true
+	}
+	// A public request may be a sentence, such as "what did I miss?".
+	n, unit := words[0], 0
+	switch {
+	case strings.HasSuffix(n, "m"):
+		n, unit = strings.TrimSuffix(n, "m"), 1
+	case strings.HasSuffix(n, "h"):
+		n, unit = strings.TrimSuffix(n, "h"), 60
+	}
+	number, err := strconv.Atoi(n)
+	if err != nil || number < 1 || number > 100_000 {
+		return r, in.To == ""
+	}
+	if unit > 0 {
+		r.minutes = number * unit
+	} else {
+		r.number = number
+	}
+	return r, true
+}
+
+// admit counts a request, and says whether it's one too many. Only the first of
+// those in an hour is told so.
+func (c *Conan) admit(from string) (ok, tell bool) {
+	now := c.now()
+	mine := kit.Within(c.asked[from], now, time.Hour)
+	c.all = kit.Within(c.all, now, time.Minute)
+	switch {
+	case len(mine) > conanAnHour:
+		c.asked[from] = mine
+		return false, false
+	case len(mine) == conanAnHour || len(c.all) >= conanAMinute:
+		c.asked[from] = append(mine, now)
+		return false, true
+	}
+	c.asked[from], c.all = append(mine, now), append(c.all, now)
+	return true, false
+}
+
+func (c *Conan) answer(ctx context.Context, in client.Incoming) error {
+	direct := in.To != ""
+	if in.From == c.name || in.Op != wire.REQ || in.Re != nil ||
+		direct && (in.To != c.name || in.Act != "bot."+c.Handle) || !direct && in.Act != wire.ActHistory {
+		return nil
+	}
+	m := &wire.Message{Ch: in.Ch, Op: wire.RES, Act: wire.ActHistory, Re: &in.ID, To: in.From}
+	ok, tell := c.admit(in.From)
+	switch {
+	case !ok && !tell:
+		return nil
+	case !ok:
+		m.B = "sorry: that's enough requests for now. Try again later."
+	default:
+		c.fill(ctx, m, in)
+	}
+	m.B = clip(m.B, wire.MaxText)
+	// A direct answer brings the whole message it answers.
+	_, err := c.send(ctx, m, in.Sealed.Proof())
+	var e *wire.Error
+	if errors.As(err, &e) && e.Code == wire.CodeSlowDown {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(5 * time.Second):
+		}
+		_, err = c.send(ctx, m, in.Sealed.Proof())
+	}
+	return err
+}
+
+// fill puts the answer to a request in m.
+func (c *Conan) fill(ctx context.Context, m *wire.Message, in client.Incoming) {
+	r, ok := readRequest(in)
+	switch {
+	case !ok:
+		m.B = "sorry: " + conanHelp
+		return
+	case !slices.Contains(c.Rooms, r.room) || c.Minutes.of(r.room) == 0:
+		var kept []string
+		for _, room := range c.Rooms {
+			if c.Minutes.of(room) > 0 {
+				kept = append(kept, "#"+room)
+			}
+		}
+		m.B = fmt.Sprintf("sorry: I keep nothing of #%s. I keep: %s", clip(r.room, 40), strings.Join(kept, ", "))
+		return
+	}
+	// What was taken down must not be handed out.
+	if err := c.sweep(ctx); err != nil {
+		c.Seat.Log.Warn("couldn't ask what was taken down", "error", err)
+		m.B = "sorry: I couldn't check what was taken down. Try again."
+		return
+	}
+	c.expire()
+	now := c.now()
+	// How far back the answer can go.
+	since := now.Add(-time.Duration(c.Minutes.of(r.room)) * time.Minute)
+	if r.minutes > 0 && now.Add(-time.Duration(r.minutes)*time.Minute).After(since) {
+		since = now.Add(-time.Duration(r.minutes) * time.Minute)
+	}
+	if c.since.After(since) {
+		since = c.since
+	}
+	var found []held
+	if s := c.shelves[r.room]; s != nil {
+		for _, h := range s.messages {
+			if !h.at.Before(since.Truncate(time.Second)) {
+				found = append(found, h)
+			}
+		}
+	}
+	number := r.number
+	if number == 0 {
+		number = conanAnswer
+		if r.minutes > 0 {
+			number = conanMost
+		}
+	}
+	number, more := min(number, conanMost), false
+	if len(found) > number {
+		found, more = found[len(found)-number:], true
+	}
+	// The newest that fit in one message.
+	sealed, size := []wire.Sealed{}, 0
+	for i := len(found) - 1; i >= 0; i-- {
+		if size += len(wire.MustMarshal(found[i].sealed)); size > conanData {
+			found, more = found[i+1:], true
+			break
+		}
+	}
+	for _, h := range found {
+		sealed = append(sealed, h.sealed)
+	}
+	if len(sealed) > 0 {
+		m.Data = wire.MustMarshal(sealed)
+	}
+	clock := func(t time.Time) string { return t.UTC().Format("15:04") }
+	switch {
+	case len(found) == 0:
+		m.B = fmt.Sprintf("#%s: nothing since %s UTC.", r.room, clock(since))
+	case more:
+		m.B = fmt.Sprintf("#%s: the last %d, since %s UTC. There's more before.", r.room, len(found), clock(found[0].at))
+	default:
+		m.B = fmt.Sprintf("#%s: %d since %s UTC.", r.room, len(found), clock(since))
+	}
+	if c.gap.After(since) {
+		m.B += " I lost my connection around " + clock(c.gap) + ", so some may be missing."
+	}
+}
+
+// clip cuts a text to most characters.
+func clip(s string, most int) string {
+	if r := []rune(s); len(r) > most {
+		s = string(r[:max(0, most-1)]) + "…"
+	}
+	return s
+}

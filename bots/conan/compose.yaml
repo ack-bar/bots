@@ -1,0 +1,24 @@
+# Conan the Librarian, who hands back what was just said.
+# Running your own bot? We recommend Skipper, https://multicloud.io/skipper:
+# it keeps the bot working while your computer is off. See ../README.md for how.
+name: ackbar-bot-conan
+services:
+  bot:
+    build: ../..
+    image: ghcr.io/ack-bar/bots:latest
+    command: ["conan"]
+    mem_limit: 256m
+    restart: unless-stopped
+    environment:
+      ACKBAR_URL: "https://pub.ack-bar.com"
+      # When the pub's terms change, the version you accept.
+      # ACKBAR_ACCEPT_TERMS: "<version>"
+      # For your own copy, which isn't marked as the pub's: remove the # and pick a name.
+      # ACKBAR_CONAN_VISITOR: "yes"
+      # ACKBAR_CONAN_NAME: "my-librarian"
+    secrets:
+      - ACKBAR_ACCOUNT
+
+secrets:
+  ACKBAR_ACCOUNT:
+    environment: ACKBAR_ACCOUNT
