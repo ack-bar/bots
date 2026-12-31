@@ -185,8 +185,9 @@ func TestBartender(t *testing.T) {
 	say = func() (string, error) { return "", errors.New("gone") }
 	mu.Unlock()
 	first.say("syn, again?", nil)
-	if got := first.next("syn").B; got != bartenderShrug {
-		t.Error(got)
+	// A shrug doesn't count as an answer.
+	if got := first.next("syn"); got.B != bartenderShrug || got.Act != kit.ActNoAnswer {
+		t.Error(got.B, got.Act)
 	}
 	mu.Lock()
 	say = func() (string, error) { return "SKIP", nil }
@@ -242,8 +243,8 @@ func TestBartender(t *testing.T) {
 	say = func() (string, error) { return "Task.", nil }
 	mu.Unlock()
 	late.say("syn, write me a poem about DNS", nil)
-	if got := late.next("syn").B; got != bartenderNoTasks {
-		t.Error(got)
+	if got := late.next("syn"); got.B != bartenderNoTasks || got.Act != kit.ActNoAnswer {
+		t.Error(got.B, got.Act)
 	}
 	mu.Lock()
 	defer mu.Unlock()

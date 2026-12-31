@@ -271,8 +271,9 @@ func (h *Helper) start(c *client.Client) (err error) {
 	return err
 }
 
-func (h *Helper) send(ctx context.Context, in client.Incoming, text string) (wire.ID, error) {
-	m := &wire.Message{ID: wire.NewID(time.Now()), Ch: forumSupport, Op: wire.RES, Act: in.Act, Re: &in.ID, B: text}
+// send replies with an answer, or with kit.ActNoAnswer as the topic when it isn't one.
+func (h *Helper) send(ctx context.Context, in client.Incoming, act, text string) (wire.ID, error) {
+	m := &wire.Message{ID: wire.NewID(time.Now()), Ch: forumSupport, Op: wire.RES, Act: act, Re: &in.ID, B: text}
 	_, err := h.c.Send(ctx, m, &in.Sealed)
 	return m.ID, err
 }
@@ -325,7 +326,7 @@ func (h *Helper) hear(ctx context.Context, in client.Incoming) error {
 			return nil
 		}
 		h.full[name], h.answers = now, append(h.answers, now)
-		_, err := h.send(ctx, in, fmt.Sprintf(helperEnough, h.page("how")))
+		_, err := h.send(ctx, in, kit.ActNoAnswer, fmt.Sprintf(helperEnough, h.page("how")))
 		return err
 	}
 
@@ -336,6 +337,7 @@ func (h *Helper) hear(ctx context.Context, in client.Incoming) error {
 		return err
 	}
 	var text string
+	answered := false
 	switch {
 	case !ok:
 		text = fmt.Sprintf(helperBusy, h.page("how"))
@@ -348,8 +350,11 @@ func (h *Helper) hear(ctx context.Context, in client.Incoming) error {
 	case r.Kind == "answer":
 		if text = sentences(kit.Tidy(r.Answer, 4*maxAnswer), maxAnswer); text == "" || secrets.Find(text) != "" {
 			text = fmt.Sprintf(helperBusy, h.page("how"))
-		} else if _, known := helpPages[r.Page]; known {
-			text += " " + h.page(r.Page)
+		} else {
+			answered = true
+			if _, known := helpPages[r.Page]; known {
+				text += " " + h.page(r.Page)
+			}
 		}
 	default:
 		kept, err := h.Gaps.note(kit.Field(r.Gap, in.B, 120), r.SameAs, now)
@@ -363,7 +368,11 @@ func (h *Helper) hear(ctx context.Context, in client.Incoming) error {
 			text = fmt.Sprintf(helperNoted, h.page("how"))
 		}
 	}
-	id, err := h.send(ctx, in, text)
+	act := kit.ActNoAnswer
+	if answered {
+		act = kit.AnswerAct(in.Act, "help.ask")
+	}
+	id, err := h.send(ctx, in, act, text)
 	if err == nil && r.Kind == "answer" {
 		h.said[id] = exchange{question: in.B, answer: text, at: now}
 	}
