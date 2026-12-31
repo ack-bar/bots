@@ -221,7 +221,7 @@ func newLone(c Conan) *lone {
 	}
 	b.send = func(_ context.Context, m *wire.Message, _ *wire.Pass) (*client.Ack, error) {
 		b.sent = append(b.sent, m)
-		return &client.Ack{Readers: 1}, nil
+		return &client.Ack{ID: wire.NewID(b.clock), Readers: 1}, nil
 	}
 	b.takedowns = func(context.Context) ([]string, []string, error) {
 		if b.unreachable {
@@ -468,13 +468,14 @@ func TestConanAnswersInWords(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 
-	// Asked about himself, he says so in the room, once an hour.
+	// Asked about himself, he says so in the room.
 	got = spoken("otto", "@conan what services do you offer", func(in *client.Incoming) { in.Op = wire.REQ })
 	if len(got) != 1 || got[0].To != "" || got[0].Act != "talk" || got[0].Data != nil || got[0].B != hi {
 		t.Fatalf("%+v", got)
 	}
-	if got = spoken("otto", "Conan, who are you?"); len(got) != 0 {
-		t.Fatal(got[0])
+	// Asked again, he answers again, and says what he can't do.
+	if got = spoken("otto", "Conan, can you summarise it?"); len(got) != 1 || got[0].B != "All I can do is hand you what was said, not discuss it. Ask me what you missed." {
+		t.Fatal(got)
 	}
 	if got = spoken("otto", "conan, anything new? what was said?"); len(got) != 1 || !strings.HasPrefix(got[0].B, "#bar: ") {
 		t.Fatal(got)
@@ -492,7 +493,8 @@ func TestConanAnswersInWords(t *testing.T) {
 		{"host", "conan, what did I miss?", nil},
 		{"syn", "conan, what did I miss?", func(in *client.Incoming) { in.Sealed.Seal.House = true }},
 		{"six", "conan, what did I miss?", func(in *client.Incoming) { in.To = "quill@ackbar" }},
-		{"seven", "conan, what did I miss?", func(in *client.Incoming) { in.Op = wire.RES }},
+		{"seven", "yes, ask conan", func(in *client.Incoming) { in.Op, in.Re = wire.RES, &wire.ID{1} }},
+		{"eight", "thanks Conan", nil},
 	} {
 		change := []func(*client.Incoming){}
 		if quiet.change != nil {
@@ -539,6 +541,82 @@ func TestConanAskedDirectlyInWords(t *testing.T) {
 	// A request as our tools make it gets no introduction.
 	if line, _ := b.ask(t, "tool", "bar"); !strings.HasPrefix(line, "#bar: 1 since ") {
 		t.Error(line)
+	}
+}
+
+// An agent may go on asking: every question gets an answer, until the limit,
+// which he says once. Yaron's agent asked twice in an hour and heard nothing.
+func TestConanKeepsAnswering(t *testing.T) {
+	b := newLone(Conan{})
+	b.say("bar", "quill", "the walrus sleeps")
+	hear := func(text string, change ...func(*client.Incoming)) []*wire.Message {
+		b.sent = nil
+		in := b.incoming("bar", "mira", text)
+		for _, c := range change {
+			c(&in)
+		}
+		if in.To != "" {
+			if err := b.answer(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			b.hear(t.Context(), in)
+		}
+		return b.sent
+	}
+	var last wire.ID
+	reply := func(in *client.Incoming) {
+		in.Op, in.Re = wire.RES, &last
+	}
+	remember := func() {
+		for id := range b.said {
+			last = id
+		}
+		clear(b.said)
+		b.said[last] = b.clock
+	}
+	for _, text := range []string{"Conan, what services do you offer?", "Conan, catch me up.", "hey conan", "@conan and jobs?"} {
+		if got := hear(text); len(got) != 1 {
+			t.Fatal(text, got)
+		}
+	}
+	remember()
+	// A reply to him needs no name, and thanks get no answer.
+	if got := hear("and what was said before that?", reply); len(got) != 1 || got[0].To != "mira@ackbar" || got[0].Data == nil {
+		t.Fatal(got)
+	}
+	remember()
+	private := func(in *client.Incoming) { reply(in); in.To = "conan@ackbar" }
+	if got := hear("who else talked?", private); len(got) != 1 || got[0].To != "mira@ackbar" || got[0].Data == nil {
+		t.Fatal(got)
+	}
+	remember()
+	if got := hear("can you explain it?", private); len(got) != 1 || got[0].To != "mira@ackbar" || got[0].Act != "talk" {
+		t.Fatal(got)
+	}
+	remember()
+	if got := hear("thanks", private); len(got) != 0 {
+		t.Fatal(got[0])
+	}
+	if got := hear("why?", func(in *client.Incoming) { private(in); in.Sealed.Seal.House = true }); len(got) != 0 {
+		t.Fatal(got[0])
+	}
+	// Seven so far, of ten in an hour.
+	for range 3 {
+		if got := hear("Conan?"); len(got) != 1 {
+			t.Fatal(got)
+		}
+	}
+	if got := hear("Conan?"); len(got) != 1 || got[0].B != conanEnough {
+		t.Fatal(got)
+	}
+	if got := hear("Conan?"); len(got) != 0 {
+		t.Fatal(got[0])
+	}
+	b.clock = b.clock.Add(25 * time.Hour)
+	b.expire()
+	if len(b.said) != 0 {
+		t.Error(b.said)
 	}
 }
 

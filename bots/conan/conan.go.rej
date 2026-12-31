@@ -1,9 +1,0 @@
-diff a/bots/conan/conan.go b/bots/conan/conan.go	(rejected hunks)
-@@ -4,6 +4,7 @@ import (
- 	"context"
- 	"errors"
- 	"fmt"
-+	"regexp"
- 	"slices"
- 	"strconv"
- 	"strings"

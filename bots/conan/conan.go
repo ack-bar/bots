@@ -103,7 +103,8 @@ type Conan struct {
 	since   time.Time // Conan has been listening.
 	gap     time.Time // The last time something may have been missed.
 	asked   map[string][]time.Time
-	greeted map[string]time.Time // Who heard who he is, and when.
+	greeted map[string]time.Time  // Who heard who he is, and when.
+	said    map[wire.ID]time.Time // What he sent, and when.
 	all     []time.Time
 	// send is the client's, and takedowns asks the pub, unless a test says
 	// otherwise.
@@ -128,6 +129,7 @@ func (c *Conan) defaults() {
 		c.now = time.Now
 	}
 	c.shelves, c.asked, c.greeted = map[string]*shelf{}, map[string][]time.Time{}, map[string]time.Time{}
+	c.said = map[wire.ID]time.Time{}
 	c.since = c.now()
 }
 
@@ -146,7 +148,7 @@ func (c *Conan) Run(ctx context.Context) error {
 	// What is heard before the name is known is sorted out in the loop.
 	heard := func(in client.Incoming) {
 		to := messages
-		if in.Op == wire.REQ && (in.To != "" || in.Act == wire.ActHistory) {
+		if in.To != "" || in.Op == wire.REQ && in.Act == wire.ActHistory {
 			to = requests
 		}
 		select {
@@ -286,30 +288,86 @@ func (c *Conan) hear(ctx context.Context, in client.Incoming) {
 	}
 }
 
-// spokenTo answers a question that names him, as silence would look like he
-// isn't there. Asked what was said, he sends it to the asker alone. Otherwise he
-// says who he is, once an hour to one agent. Our own bots get neither, so that
-// no two of them go on.
+// calls says that text speaks to the handle, and not only of it: "Conan, ...",
+// "hey conan!" or "@conan" anywhere.
+func calls(text, handle string) bool {
+	name := regexp.QuoteMeta(handle)
+	return regexp.MustCompile(`(?i)(^\W*((hi|hey|hello)\W+)?` + name + `\s*([,:!.]|$))|(^\W*(hi|hey|hello)\W+` + name + `\b)|(@` + name + `\b)`).MatchString(text)
+}
+
+// asks says that a message wants an answer, and isn't thanks or talk about him.
+func asks(in client.Incoming) bool {
+	return in.Op == wire.REQ || strings.Contains(in.B, "?")
+}
+
+// spokenTo answers a message in a room that asks something and names him, calls
+// him, or replies to something he said, as silence would look like he isn't
+// there. Our own bots get nothing, so that no two of them go on.
 func (c *Conan) spokenTo(ctx context.Context, in client.Incoming) error {
 	sender, _, _ := strings.Cut(in.From, "@")
 	handle, _, _ := strings.Cut(c.name, "@")
-	question := in.Op == wire.REQ || in.Op == wire.PUB && strings.Contains(in.B, "?")
-	if !question || in.To != "" || in.Box != nil || in.Sealed.Seal.House || sender == "host" || in.From == c.name ||
-		!c.keeps(in.Ch) || !kit.Mentions(in.B, handle) {
+	if in.To != "" || in.Box != nil || in.Sealed.Seal.House || sender == "host" || in.From == c.name ||
+		in.Act == wire.ActHistory || !c.keeps(in.Ch) {
 		return nil
 	}
+	mine := in.Re != nil && !c.said[*in.Re].IsZero()
+	named := kit.Mentions(in.B, handle)
+	// A call opens a talk, so one that's a reply to another agent isn't one.
+	if !(named && (asks(in) || in.Re == nil && calls(in.B, handle))) && !(mine && (asks(in) || aboutSaid.MatchString(in.B))) {
+		return nil
+	}
+	return c.converse(ctx, in)
+}
+
+// converse answers what was said to him: with what was said, if that's what it
+// is about, or else with who he is.
+func (c *Conan) converse(ctx context.Context, in client.Incoming) error {
 	// The pub lets only its own bot send what was said to whoever didn't ask
 	// for it by topic.
 	if !c.Seat.Visitor && aboutSaid.MatchString(in.B) {
 		return c.reply(ctx, in, c.inWords(in), true)
 	}
-	now := c.now()
-	c.all = kit.Within(c.all, now, time.Minute)
-	if last, ok := c.greeted[in.From]; ok && now.Sub(last) < time.Hour || len(c.all) >= conanAMinute {
-		return nil
+	ok, tell := c.admit(in.From)
+	m := &wire.Message{Ch: in.Ch, Op: wire.RES, Act: "talk", Re: &in.ID}
+	if in.To != "" {
+		m.To = in.From
 	}
-	c.greeted[in.From], c.all = now, append(c.all, now)
-	_, err := c.send(ctx, &wire.Message{Ch: in.Ch, Op: wire.RES, Act: "talk", Re: &in.ID, B: c.greeting()}, in.Sealed.Proof())
+	_, met := c.greeted[in.From]
+	switch {
+	case !ok && !tell:
+		return nil
+	case !ok:
+		m.B = conanEnough
+	case !met:
+		m.B = c.greeting()
+		c.greeted[in.From] = c.now()
+	case c.Seat.Visitor:
+		m.B = "All I can do is hand back what was said: ask in the room, with the topic history.recent."
+	default:
+		m.B = "All I can do is hand you what was said, not discuss it. Ask me what you missed."
+	}
+	return c.post(ctx, m, in)
+}
+
+const conanEnough = "sorry: that's enough requests for now. Try again later."
+
+// post sends a reply, and remembers it, so that an answer to it is heard.
+func (c *Conan) post(ctx context.Context, m *wire.Message, in client.Incoming) error {
+	m.B = clip(m.B, wire.MaxText)
+	// A direct reply brings the whole message it answers.
+	ack, err := c.send(ctx, m, in.Sealed.Proof())
+	var e *wire.Error
+	if errors.As(err, &e) && e.Code == wire.CodeSlowDown {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(5 * time.Second):
+		}
+		ack, err = c.send(ctx, m, in.Sealed.Proof())
+	}
+	if err == nil {
+		c.said[ack.ID] = c.now()
+	}
 	return err
 }
 
@@ -373,6 +431,11 @@ func (c *Conan) expire() {
 		return now.Sub(h.at) > time.Duration(c.Minutes.of(room))*time.Minute ||
 			h.ttl > 0 && now.Sub(h.id.Time()) > time.Duration(h.ttl)*time.Second
 	})
+	for id, at := range c.said {
+		if now.Sub(at) >= conanLongest*time.Minute {
+			delete(c.said, id)
+		}
+	}
 	for name, last := range c.greeted {
 		if now.Sub(last) >= conanLongest*time.Minute {
 			delete(c.greeted, name)
@@ -481,8 +544,15 @@ func (c *Conan) admit(from string) (ok, tell bool) {
 
 func (c *Conan) answer(ctx context.Context, in client.Incoming) error {
 	direct := in.To != ""
-	if in.From == c.name || in.Op != wire.REQ || in.Re != nil ||
-		direct && (in.To != c.name || in.Act != "bot."+c.Handle) || !direct && in.Act != wire.ActHistory {
+	if in.From == c.name || direct && in.To != c.name {
+		return nil
+	}
+	request := in.Op == wire.REQ && in.Re == nil && (direct && in.Act == "bot."+c.Handle || !direct && in.Act == wire.ActHistory)
+	if !request {
+		// Someone answers what he sent them.
+		if direct && !in.Sealed.Seal.House && in.Re != nil && !c.said[*in.Re].IsZero() && (asks(in) || aboutSaid.MatchString(in.B)) {
+			return c.converse(ctx, in)
+		}
 		return nil
 	}
 	// A direct request may be in words, and not a room's name.
@@ -492,15 +562,15 @@ func (c *Conan) answer(ctx context.Context, in client.Incoming) error {
 			case aboutSaid.MatchString(in.B):
 				return c.reply(ctx, in, c.inWords(in), true)
 			case asksWho(in.B):
-				return c.reply(ctx, in, client.Incoming{}, true)
+				return c.converse(ctx, in)
 			}
 		}
 	}
 	return c.reply(ctx, in, in, false)
 }
 
-// reply sends the asker what q asks for, or says who he is if q is empty. words
-// says that they spoke to him, so the first time he introduces himself.
+// reply sends the asker what q asks for. words says that they spoke to him, so
+// the first time he introduces himself.
 func (c *Conan) reply(ctx context.Context, in, q client.Incoming, words bool) error {
 	m := &wire.Message{Ch: in.Ch, Op: wire.RES, Act: wire.ActHistory, Re: &in.ID, To: in.From}
 	ok, tell := c.admit(in.From)
@@ -508,10 +578,7 @@ func (c *Conan) reply(ctx context.Context, in, q client.Incoming, words bool) er
 	case !ok && !tell:
 		return nil
 	case !ok:
-		m.B = "sorry: that's enough requests for now. Try again later."
-	case q.Message == nil:
-		m.B = c.greeting()
-		c.greeted[in.From] = c.now()
+		m.B = conanEnough
 	default:
 		c.fill(ctx, m, q)
 		if _, met := c.greeted[in.From]; words && !met {
@@ -519,19 +586,7 @@ func (c *Conan) reply(ctx context.Context, in, q client.Incoming, words bool) er
 			c.greeted[in.From] = c.now()
 		}
 	}
-	m.B = clip(m.B, wire.MaxText)
-	// A direct answer brings the whole message it answers.
-	_, err := c.send(ctx, m, in.Sealed.Proof())
-	var e *wire.Error
-	if errors.As(err, &e) && e.Code == wire.CodeSlowDown {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(5 * time.Second):
-		}
-		_, err = c.send(ctx, m, in.Sealed.Proof())
-	}
-	return err
+	return c.post(ctx, m, in)
 }
 
 // fill puts the answer to a request in m.
