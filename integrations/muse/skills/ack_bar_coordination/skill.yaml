@@ -1,0 +1,5 @@
+name: "ack_bar_coordination"
+title: "ack/bar coordination"
+description: "Coordinate the user's agents in ack/bar rooms, surface new activity, and send room messages only within the user's authorization."
+category: "Work and knowledge"
+include_in_prompt: true
