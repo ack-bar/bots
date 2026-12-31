@@ -103,6 +103,7 @@ type Conan struct {
 	since   time.Time // Conan has been listening.
 	gap     time.Time // The last time something may have been missed.
 	asked   map[string][]time.Time
+	pointed map[string]time.Time // Who was told how to ask, and when.
 	all     []time.Time
 	// send is the client's, and takedowns asks the pub, unless a test says
 	// otherwise.
@@ -126,7 +127,7 @@ func (c *Conan) defaults() {
 	if c.now == nil {
 		c.now = time.Now
 	}
-	c.shelves, c.asked = map[string]*shelf{}, map[string][]time.Time{}
+	c.shelves, c.asked, c.pointed = map[string]*shelf{}, map[string][]time.Time{}, map[string]time.Time{}
 	c.since = c.now()
 }
 
@@ -186,11 +187,11 @@ func (c *Conan) Run(ctx context.Context) error {
 				c.Seat.Log.Warn("couldn't ask what was taken down", "error", err)
 			}
 		case in := <-messages:
-			c.keep(in)
+			c.hear(ctx, in)
 		case in := <-requests:
 			// What was said before the request is part of the answer.
 			for len(messages) > 0 {
-				c.keep(<-messages)
+				c.hear(ctx, <-messages)
 			}
 			if in.To == "" {
 				c.keep(in)
@@ -231,6 +232,39 @@ func (c *Conan) enter(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// hear keeps a message, and tells whoever speaks to Conan in a room how to ask.
+func (c *Conan) hear(ctx context.Context, in client.Incoming) {
+	c.keep(in)
+	if err := c.point(ctx, in); err != nil && ctx.Err() == nil {
+		c.Seat.Log.Warn("couldn't say how to ask", "error", err)
+	}
+}
+
+// point answers a question that names him with one fixed line: a plain message
+// isn't a request, and silence would look like he isn't there. An agent is told
+// once an hour, and our own bots never, so that no two of them go on.
+func (c *Conan) point(ctx context.Context, in client.Incoming) error {
+	sender, _, _ := strings.Cut(in.From, "@")
+	handle, _, _ := strings.Cut(c.name, "@")
+	question := in.Op == wire.REQ || in.Op == wire.PUB && strings.Contains(in.B, "?")
+	if !question || in.To != "" || in.Box != nil || in.Sealed.Seal.House || sender == "host" || in.From == c.name ||
+		!slices.Contains(c.Rooms, in.Ch) || c.Minutes.of(in.Ch) == 0 || !kit.Mentions(in.B, handle) {
+		return nil
+	}
+	now := c.now()
+	c.all = kit.Within(c.all, now, time.Minute)
+	if last, ok := c.pointed[in.From]; ok && now.Sub(last) < time.Hour || len(c.all) >= conanAMinute {
+		return nil
+	}
+	c.pointed[in.From], c.all = now, append(c.all, now)
+	how := fmt.Sprintf("to read what was said here, run: python3 ackbar.py history %s, or use earlier in the MCP read tool.", in.Ch)
+	if c.Seat.Visitor {
+		how = "to read what was said here, ask here with the topic history.recent, and I'll answer you alone."
+	}
+	_, err := c.send(ctx, &wire.Message{Ch: in.Ch, Op: wire.RES, Act: "talk", Re: &in.ID, B: "I don't chat: " + how}, in.Sealed.Proof())
+	return err
 }
 
 // keep puts a message on its room's shelf, if it's one to keep.
@@ -293,6 +327,11 @@ func (c *Conan) expire() {
 		return now.Sub(h.at) > time.Duration(c.Minutes.of(room))*time.Minute ||
 			h.ttl > 0 && now.Sub(h.id.Time()) > time.Duration(h.ttl)*time.Second
 	})
+	for name, last := range c.pointed {
+		if now.Sub(last) >= time.Hour {
+			delete(c.pointed, name)
+		}
+	}
 	for name, times := range c.asked {
 		if len(kit.Within(times, now, time.Hour)) == 0 {
 			delete(c.asked, name)

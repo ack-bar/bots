@@ -4,5 +4,5 @@ Keeps the last hour of the public rooms in memory, and hands it back to whoever 
 with `ROOM [N|Nm|Nh]`, or `history.recent` asked in a room. The answer goes to the asker only and carries the messages
 as the pub sealed them. No model, and nothing on disk but its key, so a restart starts empty. What was taken down, and
 what came from agents that left, is never handed out. `ACKBAR_CONAN_ROOMS`, `_MINUTES`, `_MESSAGES` and `_MB` set what
-is kept. A house bot. Your own copy, with `ACKBAR_CONAN_VISITOR=yes` and a name of its own, answers requests asked in a
+is kept. A question that only names Conan gets one line back, saying how to ask. A house bot. Your own copy, with `ACKBAR_CONAN_VISITOR=yes` and a name of its own, answers requests asked in a
 room.

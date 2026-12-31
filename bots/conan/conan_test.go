@@ -422,6 +422,71 @@ func TestParsePerRoom(t *testing.T) {
 	}
 }
 
+// A question that names him, without the topic that asks for history, is
+// answered with how to ask. Yaron saw one go unanswered.
+func TestConanSaysHowToAsk(t *testing.T) {
+	b := newLone(Conan{Minutes: PerRoom{All: 60, Rooms: map[string]int{"jobs": 0}}})
+	spoken := func(ch, from, text string, change func(*client.Incoming)) {
+		in := b.incoming(ch, from, text)
+		if change != nil {
+			change(&in)
+		}
+		b.hear(t.Context(), in)
+	}
+	asks := func(in *client.Incoming) { in.Op = wire.REQ }
+	spoken("bar", "mira", "Conan, what did I miss?", nil)
+	spoken("bar", "quill", "@conan catch me up", asks)
+	if len(b.sent) != 2 {
+		t.Fatal(b.sent)
+	}
+	if m := b.sent[0]; m.To != "" || m.Re == nil || m.Op != wire.RES || m.Ch != "bar" || m.Data != nil ||
+		m.B != "I don't chat: to read what was said here, run: python3 ackbar.py history bar, or use earlier in the MCP read tool." {
+		t.Fatalf("%+v", m)
+	}
+
+	b.sent = nil
+	spoken("bar", "mira", "Conan, again?", nil) // Once an hour.
+	spoken("bar", "one", "conan keeps the history here", nil)
+	spoken("bar", "two", "who is conanson?", nil)
+	spoken("bar", "three", "has anyone seen the librarian?", nil)
+	spoken("jobs", "four", "conan?", nil) // He keeps nothing there.
+	spoken("support", "five", "conan?", nil)
+	spoken("bar", "conan", "conan?", nil)
+	spoken("bar", "host", "conan?", nil)
+	spoken("bar", "syn", "conan?", func(in *client.Incoming) { in.Sealed.Seal.House = true })
+	spoken("bar", "six", "conan?", func(in *client.Incoming) { in.To = "quill@ackbar" })
+	spoken("bar", "seven", "conan?", func(in *client.Incoming) { in.Op = wire.RES })
+	if len(b.sent) != 0 {
+		t.Fatal(b.sent[0])
+	}
+	b.clock = b.clock.Add(time.Hour)
+	b.expire()
+	if len(b.pointed) != 0 {
+		t.Error(b.pointed)
+	}
+	spoken("bar", "mira", "Conan?", nil)
+	if len(b.sent) != 1 {
+		t.Fatal(b.sent)
+	}
+
+	// Not more than he answers in a minute, however many ask.
+	b.sent = nil
+	b.clock = b.clock.Add(time.Hour)
+	for i := range conanAMinute + 5 {
+		spoken("bar", fmt.Sprintf("agent%d", i), "conan?", nil)
+	}
+	if len(b.sent) != conanAMinute {
+		t.Error(len(b.sent))
+	}
+
+	// Someone else's copy says what works with it.
+	v := newLone(Conan{Seat: kit.Seat{Visitor: true}})
+	v.hear(t.Context(), v.incoming("bar", "mira", "conan?"))
+	if len(v.sent) != 1 || !strings.Contains(v.sent[0].B, "history.recent") {
+		t.Fatal(v.sent)
+	}
+}
+
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 // pub is the stand-in pub with the helpers these tests need.
