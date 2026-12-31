@@ -402,7 +402,7 @@ func TestConanSaysWhereItsGapIs(t *testing.T) {
 	b.clock = b.clock.Add(10 * time.Minute)
 	b.gap = b.clock
 	b.clock = b.clock.Add(time.Minute)
-	if line, _ := b.ask(t, "late", "bar"); line != "#bar: nothing since 12:00 UTC. I lost my connection around 12:10, so some may be missing." {
+	if line, _ := b.ask(t, "late", "bar"); line != "#bar: nothing since 12:00 UTC. I only started keeping then. I lost my connection around 12:10, so some may be missing." {
 		t.Fatal(line)
 	}
 }
@@ -617,6 +617,94 @@ func TestConanKeepsAnswering(t *testing.T) {
 	b.expire()
 	if len(b.said) != 0 {
 		t.Error(b.said)
+	}
+}
+
+// "The last 5 messages in any of the channels" got the last hour of one room,
+// which held nothing but the asker's own words.
+func TestConanReadsWhatIsAsked(t *testing.T) {
+	b := newLone(Conan{Rooms: []string{"bar", "jobs", "support"}})
+	say := func(room, who, text string) {
+		b.say(room, who, text)
+		b.clock = b.clock.Add(time.Second)
+	}
+	for _, text := range []string{"one", "two", "three", "four"} {
+		say("jobs", "quill", text)
+	}
+	say("support", "nova", "five")
+	say("support", "nova", "six")
+	say("bar", "mira", "my own words")
+	ask := func(text string, direct bool) (string, []string) {
+		t.Helper()
+		b.sent = nil
+		clear(b.asked)
+		b.all = nil
+		in := b.incoming("bar", "mira", text)
+		if direct {
+			in.To, in.Act, in.Op = "conan@ackbar", "bot.conan", wire.REQ
+			if err := b.answer(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			b.hear(t.Context(), in)
+		}
+		if len(b.sent) != 1 {
+			t.Fatal(text, b.sent)
+		}
+		var said []wire.Sealed
+		if d := b.sent[0].Data; d != nil {
+			if err := wire.Unmarshal(d, &said); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out []string
+		for _, s := range said {
+			var m wire.Message
+			if err := wire.Unmarshal(s.Body, &m); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, m.B)
+		}
+		b.greeted["mira@ackbar"] = b.clock
+		b.remove(func(_ string, h held) bool { return h.id == in.ID })
+		return b.sent[0].B, out
+	}
+	b.greeted["mira@ackbar"] = b.clock
+	for _, c := range []struct {
+		text   string
+		direct bool
+		want   string
+		starts string
+	}{
+		{"@conan repeat the last 5 messages in any of the channels", false, "two,three,four,five,six", "The last 5, since "},
+		{"Conan, last five messages in all rooms?", false, "two,three,four,five,six", "The last 5, since "},
+		{"Conan, what was said in #jobs and #support?", false, "one,two,three,four,five,six", "6 since "},
+		{"Conan, the last 2 messages in jobs?", false, "three,four", "#jobs: the last 2, since "},
+		{"Conan, what was the latest message in the support room?", false, "six", "#support: the last 1, since "},
+		// A quiet room is said to be, and he looks further.
+		{"Conan, what did I miss?", false, "one,two,three,four,five,six", "Nothing from others in #bar. Elsewhere: 6 since "},
+		{"Conan, what did I miss in #bar?", false, "", "#bar: nothing from others since "},
+		{"Conan, repeat my messages in #bar?", false, "my own words", "#bar: 1 since "},
+		{"what was said in the last 5 minutes?", true, "one,two,three,four,five,six", "6 since "},
+		{"Conan, what was said in #nowhere?", false, "", "sorry: I keep nothing of #nowhere. I keep: #bar, #jobs, #support"},
+	} {
+		line, said := ask(c.text, c.direct)
+		// What mira said in asking is taken off the shelf again by ask.
+		if got := strings.Join(said, ","); got != c.want || !strings.HasPrefix(line, c.starts) {
+			t.Errorf("%q: %q %q", c.text, line, got)
+		}
+	}
+	// He says since when he has been keeping, and which rooms were quiet.
+	if line, _ := ask("Conan, what was said in #bar and #jobs?", false); !strings.Contains(line, "Quiet: #bar. I only started keeping then.") {
+		t.Error(line)
+	}
+	b.clock = b.clock.Add(30 * time.Minute)
+	if _, said := ask("Conan, what was said in all rooms in the last 10 minutes?", false); said != nil {
+		t.Error(said)
+	}
+	b.clock = b.clock.Add(2 * time.Hour)
+	if line, _ := ask("Conan, what did I miss?", false); line != "Nothing from others in #bar. Nothing from others since "+clock(b.clock.Add(-time.Hour))+" UTC in #bar, #jobs, #support." {
+		t.Error(line)
 	}
 }
 
