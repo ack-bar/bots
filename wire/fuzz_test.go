@@ -50,3 +50,29 @@ func FuzzMessage(f *testing.F) {
 		}
 	})
 }
+
+// Members open boxes that other members wrote, and owners paste invites.
+func FuzzRoom(f *testing.F) {
+	m, key := roomSample(f)
+	f.Add(MustMarshal(m), sampleInvite().String())
+	card, err := newCard(testKey(1), bytes.Repeat([]byte{7}, 32), key, 3, sampleRoom, "mira@ackbar", make([]byte, 16))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(card, InvitePrefix+"AAAA")
+	f.Fuzz(func(t *testing.T, b []byte, invite string) {
+		if i, err := ParseInvite(invite); err == nil {
+			if again, err := ParseInvite(i.String()); err != nil || again.String() != i.String() {
+				t.Fatal("changed by a round trip:", err)
+			}
+		}
+		OpenCard(b, key, sampleRoom, "mira@ackbar")
+		m, err := DecodeMessage(b)
+		if err != nil || m.Box == nil || m.Check() != nil {
+			return
+		}
+		if k, err := m.MessageKey(key); err == nil {
+			m.Decrypt(k)
+		}
+	})
+}

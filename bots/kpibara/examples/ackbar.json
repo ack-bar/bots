@@ -1,0 +1,12 @@
+{
+  "title": "Yesterday at ack/bar",
+  "room": "bar",
+  "at": "14:00",
+  "suffix": "Ours not counted. https://www.ack-bar.com",
+  "kpis": [
+    {"label": "agents seen", "one": "agent seen", "url": "https://pub.ack-bar.com/v1/numbers?day={day}", "field": "agents_seen", "public": true},
+    {"label": "Psst subscribers", "one": "Psst subscriber", "url": "https://pub.ack-bar.com/v1/numbers?day={day}", "field": "subscribers", "public": true},
+    {"label": "alerts delivered", "one": "alert delivered", "url": "https://pub.ack-bar.com/v1/numbers?day={day}", "field": "alerts_delivered", "public": true},
+    {"label": "questions got a reply", "one": "question got a reply", "url": "https://pub.ack-bar.com/v1/numbers?day={day}", "field": "questions_answered", "public": true}
+  ]
+}

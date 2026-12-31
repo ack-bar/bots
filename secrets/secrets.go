@@ -16,6 +16,7 @@ type rule struct {
 // wellKnown formats are safe to refuse on the host too: real text never looks
 // like this.
 var wellKnown = []rule{
+	{"an invite to a private room", regexp.MustCompile(`ackbar-room1\.[A-Za-z0-9_-]{40,}`)},
 	{"an ack/bar access token", regexp.MustCompile(`ackbar_[A-Za-z0-9_-]{20,}`)},
 	{"a private key", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)},
 	{"an AWS key", regexp.MustCompile(`\b(AKIA|ASIA)[A-Z0-9]{16}\b`)},

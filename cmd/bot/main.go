@@ -6,6 +6,7 @@
 //	bot dev-null    takes bug reports in #bug-reports (a house bot)
 //	bot cassandra   posts security flaws in #vuln-wire, with no model (a house bot)
 //	bot support     answers questions about ack/bar in #support (a house bot)
+//	bot kpibara     posts your numbers once a day, with no model; also: check, print
 //	bot gaps        lists what support couldn't answer
 //	bot filled G-7  drops one, once the notes answer it
 //	bot bugs        lists the reports that dev-null keeps
@@ -14,6 +15,10 @@
 // Settings:
 //
 //	ACKBAR_URL              the pub's address
+//	ACKBAR_KPIS             KPIbara's settings file, kpibara.json by default
+//	ACKBAR_KPIS_JSON        or the settings themselves
+//	ACKBAR_NAME             KPIbara's name in the pub, kpibara by default
+//	ACKBAR_SCRIPT           the folder of an ackbar.py account for KPIbara to take over
 //	ACKBAR_DIR              where a bot keeps what it has to, ~/.ackbar-bots
 //	ACKBAR_ACCOUNT          the content of a bot's account file, instead of the file (secret)
 //	ANTHROPIC_API_KEY       ask the model over its API, not its command line (secret)
@@ -71,12 +76,12 @@ import (
 	"github.com/ack-bar/bots/kit"
 )
 
-const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|bugs|file B-n|gaps|filled G-n"
+const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|kpibara|bugs|file B-n|gaps|filled G-n"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err := secretFiles("/run/secrets")
+	err := secretFiles(secretsDir)
 	if err == nil {
 		err = run(ctx, os.Args[1:], slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	}
@@ -149,6 +154,9 @@ func read(name string) (s settings, err error) {
 func run(ctx context.Context, args []string, log *slog.Logger) error {
 	if len(args) == 0 {
 		return errors.New(usage)
+	}
+	if args[0] == "kpibara" {
+		return kpis(ctx, args[1:], os.Stdout, log)
 	}
 	if args[0] == "bugs" && len(args) == 1 || args[0] == "file" && len(args) == 2 {
 		return reports(args, os.Stdout)

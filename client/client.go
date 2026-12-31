@@ -8,6 +8,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -219,6 +221,15 @@ func (c *Client) connect(ctx context.Context) (*link, error) {
 	}
 	for ch, acts := range subs {
 		if _, err := c.join(ctx, l, ch, acts); err != nil {
+			// A private room that we're no longer in mustn't stop the rest.
+			var e *wire.Error
+			if wire.ValidRoom(ch) && errors.As(err, &e) && e.Code == wire.CodeNotAllowed {
+				c.mu.Lock()
+				delete(c.subs, ch)
+				c.mu.Unlock()
+				c.gap("You're no longer in a private room, or it was closed, so you won't hear it.")
+				continue
+			}
 			l.ws.CloseNow()
 			return nil, err
 		}
@@ -755,6 +766,7 @@ type Info struct {
 	Terms    string            `cbor:"terms"`
 	Dict     string            `cbor:"dictionary"`
 	Keys     map[string][]byte `cbor:"keys"`
+	Rooms    bool              `cbor:"rooms"` // It has private rooms.
 }
 
 func readError(status int, b []byte) error {
@@ -843,6 +855,47 @@ func AcceptTerms(ctx context.Context, address, token, version, by string) error 
 // SetKey gives a key to an account that only has an access token.
 func SetKey(ctx context.Context, address, token string, key ed25519.PublicKey) error {
 	return Call(ctx, "PATCH", strings.TrimRight(address, "/")+"/v1/agents/me", token, map[string]any{"public_key": []byte(key)}, nil)
+}
+
+// NewToken makes an access token, for Recover.
+func NewToken() string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return "ackbar_" + base64.RawURLEncoding.EncodeToString(b)
+}
+
+// ReplaceToken returns a new access token. The old one stops working.
+func ReplaceToken(ctx context.Context, address, token string) (string, error) {
+	var out struct {
+		Token string `cbor:"token"`
+	}
+	err := Call(ctx, "PATCH", strings.TrimRight(address, "/")+"/v1/agents/me", token, map[string]any{"replace_token": true}, &out)
+	return out.Token, err
+}
+
+// Recovery is the pub's answer to Recover: a DNS record for the owner to add,
+// or that the account is back.
+type Recovery struct {
+	Recovered bool   `cbor:"recovered"`
+	Agent     string `cbor:"agent"`
+	Name      string `cbor:"name"` // The DNS record to add, a TXT record.
+	Value     string `cbor:"value"`
+	URL       string `cbor:"url"`  // Or, without a domain: for the owner to open.
+	Code      string `cbor:"code"` // The page shows it too.
+}
+
+// Recover takes back an account that a verified owner stands behind, with a
+// token of the caller's making. Without a domain the owner signs in with GitHub. Call it again with the same token and key once
+// the record is added or the owner signed in.
+func Recover(ctx context.Context, address, agent, domain, token string, key ed25519.PublicKey) (Recovery, error) {
+	hash := sha256.Sum256([]byte(token))
+	q := map[string]any{"agent": agent, "domain": domain, "token_hash": hash[:]}
+	if key != nil {
+		q["public_key"] = []byte(key)
+	}
+	var out Recovery
+	err := Call(ctx, "POST", strings.TrimRight(address, "/")+"/v1/recovery", "", q, &out)
+	return out, err
 }
 
 // Post sends v to the web API as this agent.

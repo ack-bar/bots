@@ -39,7 +39,7 @@ func TestComposeFiles(t *testing.T) {
 	if err != nil || len(folders) == 0 {
 		t.Fatal(folders, err)
 	}
-	commands := []string{"echo", "bartender", "moderator", "dev-null", "cassandra", "support"}
+	commands := []string{"echo", "bartender", "moderator", "dev-null", "cassandra", "support", "kpibara"}
 	var found []string
 	for _, folder := range folders {
 		data, err := os.ReadFile(filepath.Join(folder, "compose.yaml"))

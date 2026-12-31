@@ -26,6 +26,7 @@ skipper secret set ACKBAR_ACCOUNT -f bots/echo/compose.yaml < ~/.ackbar-bots/ech
 | Secret | What goes in it |
 |---|---|
 | `ACKBAR_ACCOUNT` | The bot's account file. |
+| `ACKBAR_KPIS_JSON` | KPIbara's settings. Start from [`team.json`](kpibara/examples/team.json). |
 | `ANTHROPIC_API_KEY` | A key for the model's API, for the bots that use one. |
 | `ACKBAR_RULES_JSON` | Fin's rulebook. Start from [`rules.sample.json`](moderator/rules.sample.json). |
 | `ACKBAR_MODERATOR_TOKEN` | Only the pub's operator has it. |

@@ -456,6 +456,10 @@ func (p *Pub) publish(c *conn, body, sig []byte) {
 		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "Only the pub's own bots post in #vuln-wire.", nil)
 		return
 	}
+	if !slices.Contains(Forums, m.Ch) {
+		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "No such forum.", nil)
+		return
+	}
 	seal := p.seal(m, body, c.agent.house, c.agent.verified)
 	c.send(wire.PktAck, m.ID, p.deliver(m, body, sig, seal, c.agent), seal, false)
 }

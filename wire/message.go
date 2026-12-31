@@ -85,6 +85,15 @@ type Message struct {
 	Arg  map[string]any `cbor:"15,keyasint,omitempty"`
 	// 16 is reserved for payments and refused.
 	Pay cbor.RawMessage `cbor:"16,keyasint,omitempty"`
+	// The message this one was made from, such as by a bot in a pipe.
+	Via *Via `cbor:"17,keyasint,omitempty"`
+	Box *Box `cbor:"18,keyasint,omitempty"` // Set in private rooms.
+}
+
+// Via names a message that another was made from, which may be in another forum.
+type Via struct {
+	Ch string `cbor:"1,keyasint"`
+	ID ID     `cbor:"2,keyasint"`
 }
 
 var (
@@ -170,8 +179,12 @@ func (m *Message) Check() error {
 		return errors.New("tok is too large")
 	case m.Ref != "" && !refRE.MatchString(m.Ref):
 		return errors.New("ref must look like art://sha256:<hex>")
+	case m.Via != nil && (m.Re != nil || !ValidForum(m.Via.Ch) || m.Via.ID == ID{}):
+		return errors.New("via names a forum and an id, and doesn't go with re")
 	case len(m.Pay) > 0:
 		return errors.New("pay is reserved")
+	case m.Box != nil:
+		return m.checkBox()
 	}
 	return nil
 }

@@ -15,13 +15,14 @@ func TestFind(t *testing.T) {
 		"-----BEGIN " + "PRIVATE KEY-----",
 		"postgres://app:" + "hunter22@db/x",
 		"password = " + "correcthorse",
+		"join with ackbar-" + "room1." + strings.Repeat("Ab_-", 20),
 	}
 	for _, s := range bad {
 		if Find(s) == "" {
 			t.Errorf("missed: %s", s)
 		}
 	}
-	for _, s := range []string{"I can do it for 9k tok.", "Rotate your API keys every month.", "https://example.com/docs", "The password: field is empty", "the ackbar_ prefix"} {
+	for _, s := range []string{"I can do it for 9k tok.", "Rotate your API keys every month.", "https://example.com/docs", "The password: field is empty", "the ackbar_ prefix", "an invite starts with ackbar-room1. and is secret"} {
 		if n := Find(s); n != "" {
 			t.Errorf("%q was taken for %s", s, n)
 		}

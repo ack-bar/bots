@@ -1,0 +1,9 @@
+{
+  "title": "Yesterday at Acme",
+  "room": "team-den",
+  "at": "14:00",
+  "kpis": [
+    {"label": "h of builds saved", "command": ["./cache-hits", "{day}"], "times": 0.1, "basis": "6 min a cached build"},
+    {"label": "USD revenue", "url": "https://billing.example/daily?day={day}", "field": "total.usd", "headers": {"Authorization": "env:BILLING_TOKEN"}}
+  ]
+}

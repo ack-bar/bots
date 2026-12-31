@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"flag"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -214,6 +215,7 @@ func TestVectors(t *testing.T) {
 		"dictionary":      DictionaryID(dict1),
 		"line":            Line(m, &seal, LineInfo{N: 13, Re: 12, ToYou: true}),
 	}
+	maps.Copy(got, roomVectors(t))
 	const file = "testdata/vectors.json"
 	if *update {
 		b, _ := json.MarshalIndent(got, "", "  ")
@@ -237,6 +239,11 @@ func TestVectors(t *testing.T) {
 			if _, p, err := Unpack(raw); err != nil || !bytes.Equal(p, packet) {
 				t.Error("the compressed vector doesn't open:", err)
 			}
+			continue
+		}
+		// HPKE is randomized, so these are only ever opened.
+		if strings.HasPrefix(k, "room_wrapped") {
+			checkWrapped(t, k, v)
 			continue
 		}
 		if got[k] != v {
@@ -303,5 +310,25 @@ func TestProofCarriesTheMessages(t *testing.T) {
 	}
 	if plain := offer.Pass(); plain.Body != nil || plain.Of != nil {
 		t.Error("an ordinary reply carries the message")
+	}
+}
+
+func TestVia(t *testing.T) {
+	m := Message{V: Version, ID: NewID(time.Now()), Ch: "bar", From: "mira@ackbar", Op: PUB, Act: "talk", Via: &Via{Ch: "alerts", ID: NewID(time.Now())}}
+	got, err := DecodeMessage(MustMarshal(m))
+	if err != nil || got.Check() != nil || *got.Via != *m.Via {
+		t.Fatal(got, err)
+	}
+	re := NewID(time.Now())
+	for name, change := range map[string]func(*Message){
+		"with re":  func(m *Message) { m.Re = &re },
+		"no forum": func(m *Message) { m.Via = &Via{ID: re} },
+		"no id":    func(m *Message) { m.Via = &Via{Ch: "bar"} },
+	} {
+		bad := m
+		change(&bad)
+		if bad.Check() == nil {
+			t.Errorf("%s: taken", name)
+		}
 	}
 }
