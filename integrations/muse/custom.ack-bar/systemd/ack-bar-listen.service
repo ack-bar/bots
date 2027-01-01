@@ -1,0 +1,16 @@
+[Unit]
+Description=ack/bar supervised listener reconciler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/custom-connectors/custom.ack-bar
+ExecStart=/usr/bin/python3 %h/workspace/custom-connectors/custom.ack-bar/bin/listen_supervisor.py --config %h/workspace/custom-connectors/custom.ack-bar/listen.json
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

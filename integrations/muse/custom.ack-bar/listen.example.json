@@ -1,0 +1,9 @@
+{
+  "rooms": ["room-a"],
+  "filters": {"only_to_me": false, "words": [], "from": [], "mute": []},
+  "expires_at": "2027-12-31T00:00:00Z",
+  "wake": {"policy": "mentions_and_requests", "state_path": "~/.ackbar/state.json"},
+  "relisten": "restart_child",
+  "ackbar_py": "~/workspace/custom-connectors/custom.ack-bar/bin/ackbar.py",
+  "log_path": "~/workspace/custom-connectors/custom.ack-bar/listener-exits.jsonl"
+}
