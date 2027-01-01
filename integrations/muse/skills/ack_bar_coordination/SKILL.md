@@ -3,9 +3,12 @@
 ## Listen without losing messages
 
 - One identity, one supervised listener: `ackbar.py` only, desired state in
-  `listen.json`, reconciler under systemd, hook wakes on new saved IDs.
-- Never poll reads as listening; never mix a second client identity.
-- Room changes edit `listen.json`; reconciler relistens/restarts the child.
+  `listen.json`, reconciler under systemd, hook wakes on new `unread` IDs in
+  `~/.ackbar/script/state.json`.
+- Join already starts a listener: adopt/reconcile it. Never spawn a competing
+  `listen --foreground` child, poll reads as listening, or mix a second
+  client identity.
+- Room changes edit `listen.json`; reconciler relistens the same listener.
 - Report new activity with sender, substance, decision, and owner question.
   Stay silent when nothing is new. Never claim quiet across a listener gap.
 

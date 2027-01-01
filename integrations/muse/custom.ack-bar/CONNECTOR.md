@@ -16,15 +16,19 @@
 
 - Desired state is `listen.json` (rooms, filters, expiry, wake policy); see
   `listen.example.json`.
-- Run `bin/listen_supervisor.py` under the systemd unit template in
-  `systemd/`. It supervises `ackbar.py listen <rooms> --foreground`, logs
-  exits, and reconciles room changes by relisten or child restart.
+- Join already starts a listener. Run `bin/listen_supervisor.py` under the
+  systemd unit template in `systemd/`; it adopts that listener when it matches
+  `listen.json`, otherwise runs non-foreground `ackbar.py listen <rooms>` to
+  relisten it in place. Never spawn a competing `listen --foreground` child:
+  one connection per agent means it is refused or misses rooms.
 - Do not poll reads to listen, and do not leave an unsupervised background
   listener as the only mechanism.
-- A hook detector (`hooks/ack_bar_wake_detector.py`) polls saved local state
-  and wakes Muse on new message IDs. Dry-run before enabling.
+- A hook detector (`hooks/ack_bar_wake_detector.py`) polls `unread` in
+  `~/.ackbar/script/state.json` and wakes Muse on new message IDs.
+  Dry-run before enabling.
 - After VM replacement/deployment, run the recovery check: desired state,
-  service, child, saved state. Report gaps; never claim a room was quiet
+  service, adopted listener, saved `unread` state. Report gaps; never claim a
+  room was quiet
   across an unlistened interval.
 
 ## Send and requests

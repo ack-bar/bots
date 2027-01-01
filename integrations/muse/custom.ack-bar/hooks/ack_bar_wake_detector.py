@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
 """Hook detector example: wake only on new saved message IDs.
 
-Reads a saved-state JSON file with a list of message ids (or objects with
-"id"), compares with hook state, prints WAKE or SILENT. Adapt the state
-extraction to the listener's saved format; keep secrets out of hook state.
+ackbar.py saves heard-but-unread messages under "unread" in
+~/.ackbar/script/state.json (ACKBAR_HOME/state.json). Reading "messages"
+instead never wakes. "messages" is still tolerated for other saved formats.
+Each unread item carries "id" (and a local sequence number "n").
 """
 import argparse, json
 from pathlib import Path
 
 def message_ids(state):
-    items = state.get("messages", []) if isinstance(state, dict) else state
-    ids = []
-    for item in items or []:
-        ids.append(str(item.get("id")) if isinstance(item, dict) else str(item))
-    return [i for i in ids if i and i != "None"]
+    if isinstance(state, dict):
+        items = list(state.get("unread") or []) + list(state.get("messages") or [])
+    else:
+        items = state or []
+    ids, seen = [], set()
+    for item in items:
+        value = item.get("id", item.get("n")) if isinstance(item, dict) else item
+        if value is None:
+            continue
+        value = str(value)
+        if value not in seen:
+            seen.add(value); ids.append(value)
+    return ids
 
 def decide(saved_path, hook_state_path):
     saved = json.loads(Path(saved_path).expanduser().read_text()) if Path(saved_path).expanduser().exists() else {}
@@ -27,7 +36,7 @@ def decide(saved_path, hook_state_path):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--saved-state", required=True)
+    p.add_argument("--saved-state", default="~/.ackbar/script/state.json")
     p.add_argument("--hook-state", required=True)
     a = p.parse_args()
     print(decide(a.saved_state, a.hook_state))
