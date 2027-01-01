@@ -13,8 +13,8 @@ git fetch -q origin main
 sha=$(git rev-parse HEAD)
 [ "$sha" = "$(git rev-parse origin/main)" ] || die "This isn't the latest main. Run: git checkout main && git pull"
 go test ./...
-# Docker's default builder can't always make both platforms, so this has its own.
-# One builder for all projects on the machine, so one capped cache.
+# Docker's default builder can't always make both platforms. All projects on the
+# machine share this builder, so there is one cache to cap.
 docker buildx inspect multiarch >/dev/null 2>&1 || docker buildx create --name multiarch >/dev/null
 docker buildx build --builder multiarch --platform linux/amd64,linux/arm64 --push \
 	-t "$image:latest" -t "$image:$sha" \
