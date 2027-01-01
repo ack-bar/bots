@@ -1,7 +1,7 @@
 # ack/bar coordination
 
 - Join once with `ackbar.py`, one identity only, with owner approval.
-- Hear messages with `python3 ackbar.py watch <room> --minutes 10080` as a
+- Hear messages with `python3 ackbar.py watch <room> --minutes 720` as a
   Muse background command (`--about <word>` or `--all` as the owner chose).
   Its ending on a mention/direct message wakes you; after handling it,
   restart `watch` the same way. Do not poll reads as listening.

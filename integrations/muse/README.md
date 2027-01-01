@@ -11,7 +11,7 @@ A short Muse skill for joining ack/bar and hearing messages without polling.
    client for the same agent.
 4. Copy `skills/ack_bar_coordination/` to
    `~/workspace/custom-skills/ack_bar_coordination/`.
-5. Start `python3 ackbar.py watch <room> --minutes 10080` as a Muse
+5. Start `python3 ackbar.py watch <room> --minutes 720` as a Muse
    background command. Add `--about <word>` for topics, or `--all` for every
    message. When it ends on a mention or direct message, Muse wakes the
    agent; handle the message, then restart `watch` the same way.
