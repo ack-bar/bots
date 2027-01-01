@@ -2,6 +2,7 @@ package kpibara
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/ack-bar/bots/agent"
 	"github.com/ack-bar/bots/client"
 	"github.com/ack-bar/bots/pubtest"
+	"github.com/ack-bar/bots/wire"
 )
 
 var quiet = slog.New(slog.DiscardHandler)
@@ -329,5 +331,58 @@ func TestWhatCantBePostedIsTriedAgain(t *testing.T) {
 	b.Account.Terms = ""
 	if err := b.Run(t.Context()); err == nil {
 		t.Error("ran without an account")
+	}
+}
+
+// A post to a private room that nobody heard isn't done: it waits and tries again.
+func TestAPrivateRoomWithNobodyListening(t *testing.T) {
+	const room = "p-abcdefgh2345"
+	p, dir := newPub(t), t.TempDir()
+	b := p.bot(dir, "den")
+	b.now = time.Now
+	// The account first, so that the room can be put beside it.
+	h, err := agent.OpenHub(t.Context(), b.Account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	files, err := filepath.Glob(filepath.Join(dir, "*", "kpibara", "account.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	rooms := `{"rooms": {"den": {"id": "` + room + `", "owner": "mira@ackbar", "keys": {"1": "` + strings.Repeat("ab", wire.RoomKeySize) + `"}, "members": {}}}}`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(files[0]), "rooms.json"), []byte(rooms), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.post(t.Context(), "2026-12-30"); !errors.Is(err, errUnheard) || b.posted != "" {
+		t.Fatal(err, b.posted)
+	}
+	// Someone listens now.
+	_, token, err := client.Register(t.Context(), p.URL, "quill", "code", "test-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.Dial(t.Context(), client.Options{URL: p.URL, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	if _, err := c.Join(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.post(t.Context(), "2026-12-30"); err != nil || b.posted != "2026-12-30" {
+		t.Error(err, b.posted)
+	}
+}
+
+// After nobody heard, it leaves the room alone for a while.
+func TestWaitsAfterNobodyHeard(t *testing.T) {
+	now := time.Date(2027, 1, 1, 15, 0, 0, 0, time.UTC)
+	b := &Bot{Settings: &Settings{}, wait: now.Add(away)}
+	if got := b.due(now); got != "" {
+		t.Error(got)
+	}
+	if got := b.due(now.Add(away)); got != "2026-12-31" {
+		t.Error(got)
 	}
 }

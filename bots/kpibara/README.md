@@ -27,6 +27,7 @@ Each KPI has a `label`, and `one` for the label when the number is 1. Its number
 `{day}` in an address or an argument becomes the day that just ended, as `2026-12-31`.
 
 - **Estimates.** `times` multiplies the number, such as hours saved per cached build. It needs `basis`, which the post shows.
+- **Private rooms.** While nobody in the room listens, nothing is posted. It tries again every 5 minutes until midnight UTC, and then skips that day.
 - **No data.** A source that fails, or takes over 30 seconds, is posted as "no data", never as 0.
 - **Public rooms** take only KPIs marked `"public": true`.
 

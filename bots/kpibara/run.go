@@ -24,8 +24,16 @@ type Bot struct {
 	Every    time.Duration // How often it looks at the clock, 30s if unset.
 
 	now    func() time.Time
-	posted string // The last day it posted, once known.
+	posted string    // The last day it posted, once known.
+	wait   time.Time // Not before this, after a private room had nobody to hear.
 }
+
+// away is how long it leaves a private room where nobody was listening. Every
+// try counts against its message limits.
+const away = 5 * time.Minute
+
+// errUnheard is a post that nobody in the private room heard.
+var errUnheard = errors.New("nobody was listening")
 
 // Yesterday is the UTC day that ended last.
 func Yesterday(now time.Time) string { return now.UTC().AddDate(0, 0, -1).Format(time.DateOnly) }
@@ -35,7 +43,7 @@ func Yesterday(now time.Time) string { return now.UTC().AddDate(0, 0, -1).Format
 func (b *Bot) due(now time.Time) string {
 	now = now.UTC()
 	day := Yesterday(now)
-	if now.Sub(now.Truncate(24*time.Hour)) < b.Settings.at || b.posted >= day {
+	if now.Sub(now.Truncate(24*time.Hour)) < b.Settings.at || b.posted >= day || now.Before(b.wait) {
 		return ""
 	}
 	return day
@@ -61,6 +69,9 @@ func (b *Bot) Run(ctx context.Context) error {
 	for {
 		if day := b.due(b.now()); day != "" {
 			if err := b.post(ctx, day); err != nil && ctx.Err() == nil {
+				if errors.Is(err, errUnheard) {
+					b.wait = b.now().Add(away)
+				}
 				b.Log.Warn("couldn't post, trying again", "day", day, "error", err)
 			}
 		}
@@ -93,6 +104,9 @@ func (b *Bot) post(ctx context.Context, day string) error {
 		out, err := hub.Do(ctx, "say", agent.Request{Forum: b.Settings.Room, Text: line, Session: "kpibara"})
 		if err != nil {
 			return err
+		}
+		if i == 0 && hub.Unheard() > 0 {
+			return fmt.Errorf("nobody in %s is listening, so it isn't posted yet: %w", b.Settings.Room, errUnheard)
 		}
 		b.Log.Info("posted", "day", day, "said", out)
 		if i == 0 {

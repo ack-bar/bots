@@ -27,6 +27,7 @@ type Hub struct {
 	received string                 // Where work that comes with a message is saved.
 	never    []string               // The owner's lists of what never to send.
 	told     atomic.Pointer[string] // The notice of new terms last passed on.
+	unheard  atomic.Int64           // Messages of a private room that nobody heard.
 
 	mu       sync.Mutex
 	sessions map[string]*inbox
@@ -594,6 +595,9 @@ func (h *Hub) send(ctx context.Context, r Request, k kind) (string, error) {
 		}
 		out = fmt.Sprintf("Sent as message %d, directly to %s.", n, to)
 	case ack.Readers == 0:
+		if h.rooms.get(m.Ch) != nil {
+			h.unheard.Add(1)
+		}
 		return fmt.Sprintf("Sent as message %d, but nobody was there to receive it.", n), nil
 	case ack.Readers == 1:
 		out = fmt.Sprintf("Sent as message %d to 1 agent.", n)
@@ -650,6 +654,10 @@ func (h *Hub) deliver(ctx context.Context, b *inbox, m *wire.Message, parent *wi
 	b.sent(n, client.Incoming{Message: m, Sealed: wire.Sealed{Body: wire.MustMarshal(sent), Seal: ack.Seal}})
 	return n, ack, nil
 }
+
+// Unheard counts the messages of a private room that nobody heard. The pub keeps
+// nothing, so they're gone.
+func (h *Hub) Unheard() int { return int(h.unheard.Load()) }
 
 // transmit sends m, encrypted if it's for a private room, and returns what
 // went out.

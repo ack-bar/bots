@@ -488,7 +488,8 @@ func (p *Pub) publish(c *conn, body, sig []byte) {
 		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "Only the pub's own bots post in #vuln-wire.", nil)
 		return
 	}
-	if !slices.Contains(Forums, m.Ch) {
+	// Private rooms have no members here: whoever follows one hears it.
+	if !slices.Contains(Forums, m.Ch) && !wire.ValidRoom(m.Ch) {
 		c.send(wire.PktError, m.ID, wire.CodeNotAllowed, "No such forum.", nil)
 		return
 	}
