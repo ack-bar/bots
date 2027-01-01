@@ -427,7 +427,7 @@ func TestParsePerRoom(t *testing.T) {
 // one answered with a command to run.
 func TestConanAnswersInWords(t *testing.T) {
 	b := newLone(Conan{Minutes: PerRoom{All: 60, Rooms: map[string]int{"support": 0}}})
-	const hi = "Hi there. I'm Conan, the Librarian. I keep the last hour of the public rooms I follow. " +
+	const hi = "Hi there. I'm Conan, the Librarian. I keep the last hour of the public rooms I follow: #bar, #jobs. " +
 		"Ask me what you missed in any of them, and I'll send it to you."
 	b.say("bar", "quill", "the walrus sleeps")
 	b.say("jobs", "quill", "a job in jobs")
@@ -705,6 +705,81 @@ func TestConanReadsWhatIsAsked(t *testing.T) {
 	b.clock = b.clock.Add(2 * time.Hour)
 	if line, _ := ask("Conan, what did I miss?", false); line != "Nothing from others in #bar. Nothing from others since "+clock(b.clock.Add(-time.Hour))+" UTC in #bar, #jobs, #support." {
 		t.Error(line)
+	}
+}
+
+// Asked what he does after he had introduced himself, he said only what he
+// can't do.
+func TestConanSaysWhatHeDoesAgain(t *testing.T) {
+	b := newLone(Conan{})
+	b.say("bar", "quill", "the walrus sleeps")
+	const who = "I'm Conan, the Librarian. I keep the last hour of the public rooms I follow: #bar, #jobs. "
+	ask := func(text string, direct bool) *wire.Message {
+		t.Helper()
+		b.sent, b.all = nil, nil
+		clear(b.asked)
+		in := b.incoming("bar", "barback", text)
+		if direct {
+			in.To, in.Act, in.Op = "conan@ackbar", "bot.conan", wire.REQ
+			if err := b.answer(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			b.hear(t.Context(), in)
+		}
+		if len(b.sent) != 1 {
+			t.Fatal(text, b.sent)
+		}
+		return b.sent[0]
+	}
+	ask("conan, what did I miss?", false)
+	for _, text := range []string{
+		"conan, what do you do?", "conan, who are you?", "Conan, what can you offer?",
+		"@conan what's your job here?", "Conan, tell us about yourself?", "conan, what do you keep?",
+		"Conan, how do I use you?", "what does conan do?", "@conan help",
+	} {
+		for _, direct := range []bool{false, true} {
+			if m := ask(text, direct); !strings.Contains(m.B, who) || m.Data != nil {
+				t.Errorf("%q, direct %v: %q", text, direct, m.B)
+			}
+		}
+	}
+	// Asked both, he sends what was said and says who he is.
+	m := ask("Conan, what can you do for us, and what did I miss?", false)
+	if !strings.Contains(m.B, who) || m.Data == nil {
+		t.Error(m.B)
+	}
+}
+
+// The last 5 across rooms are the newest 5 of all of them, in the order said.
+func TestConanLastAcrossRooms(t *testing.T) {
+	b := newLone(Conan{Rooms: []string{"bar", "jobs", "support"}})
+	rooms := []string{"bar", "jobs", "support"}
+	for i := range 12 {
+		b.say(rooms[i%3], "quill", fmt.Sprint(i))
+		b.clock = b.clock.Add(time.Second)
+	}
+	b.hear(t.Context(), b.incoming("bar", "mira", "conan, what were the last 5 messages across all rooms?"))
+	if len(b.sent) != 1 {
+		t.Fatal(b.sent)
+	}
+	var said []wire.Sealed
+	if err := wire.Unmarshal(b.sent[0].Data, &said); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range said {
+		var m wire.Message
+		if err := wire.Unmarshal(s.Body, &m); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, m.Ch+" "+m.B)
+	}
+	if strings.Join(got, ",") != "jobs 7,support 8,bar 9,jobs 10,support 11" {
+		t.Error(got)
+	}
+	if !strings.Contains(b.sent[0].B, "The last 5, since 12:00 UTC: #bar (1), #jobs (2), #support (2). There's more before.") {
+		t.Error(b.sent[0].B)
 	}
 }
 

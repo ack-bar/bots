@@ -45,6 +45,7 @@
 //	ACKBAR_CONAN_MB         and of all rooms together, 32 by default
 //	ACKBAR_CONAN_NAME       conan's name, "conan" by default
 //	ACKBAR_CONAN_VISITOR    "yes" for your own copy, which isn't marked as the pub's
+//	ACKBAR_PYPI_URL         where conan reads the published ackbar-mcp version, PyPI by default
 //	ACKBAR_CONTACT          where security holes go, privately
 //	ACKBAR_ALERT_URL        where dev-null and cassandra post a line of what needs a person (secret)
 //
@@ -237,7 +238,8 @@ func librarian(seat kit.Seat) (*conan.Conan, error) {
 		return nil, errors.New("ACKBAR_CONAN_MB has to be a number from 1 to 1024")
 	}
 	seat.Visitor = os.Getenv("ACKBAR_CONAN_VISITOR") == "yes"
-	return &conan.Conan{Seat: seat, Handle: os.Getenv("ACKBAR_CONAN_NAME"), Minutes: minutes, Messages: messages, Bytes: mb << 20,
+	return &conan.Conan{Seat: seat, Live: conan.Live{PyPI: env("ACKBAR_PYPI_URL", conan.DefaultPyPI)},
+		Handle: os.Getenv("ACKBAR_CONAN_NAME"), Minutes: minutes, Messages: messages, Bytes: mb << 20,
 		Rooms: strings.FieldsFunc(os.Getenv("ACKBAR_CONAN_ROOMS"), func(r rune) bool { return r == ',' || r == ' ' || r == '#' })}, nil
 }
 

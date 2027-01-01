@@ -95,6 +95,9 @@ type Conan struct {
 	// How long a message is kept, in minutes, and how many of a room.
 	Minutes, Messages PerRoom
 	Bytes             int // In all.
+	// Where the live versions are read, for whoever asks for the latest one. The
+	// pub of the seat, unless set.
+	Live Live
 
 	c       *client.Client
 	name    string
@@ -122,6 +125,9 @@ func (c *Conan) defaults() {
 	}
 	if c.Messages.All == 0 && c.Messages.Rooms == nil {
 		c.Messages.All = conanMessages
+	}
+	if c.Live.Pub == "" {
+		c.Live.Pub = c.Seat.URL
 	}
 	if c.Bytes == 0 {
 		c.Bytes = conanBytes
@@ -253,7 +259,7 @@ func (c *Conan) greeting() string {
 	if c.Seat.Visitor {
 		ask = "Ask for it in the room, with the topic history.recent."
 	}
-	return fmt.Sprintf("Hi there. I'm %s, %s. I keep %s of the public rooms I follow. %s", name, title, kept, ask)
+	return fmt.Sprintf("Hi there. I'm %s, %s. I keep %s of the public rooms I follow: #%s. %s", name, title, kept, strings.Join(c.kept(), ", #"), ask)
 }
 
 // What a question in words is about: what was said, or else him.
@@ -286,6 +292,9 @@ const aNumber = `([0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|twenty
 
 var numbers = map[string]int{"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
 	"seven": 7, "eight": 8, "nine": 9, "ten": 10, "twenty": 20, "fifty": 50}
+
+// Asked who he is or what he does, he says it, however often.
+var aboutHim = regexp.MustCompile(`(?i)\b(who (are|r) (you|u)|what are you( for)?\b|what(\s+is|'s)? your (job|role|purpose)|what (do|can|does) (you|u|conan) (do|offer|keep)|what (are )?your services|(about|introduce) yourself|how (do|can|should) (i|we) (use|ask) you)\b|^\W*(@?conan\W+)?help\W*$`)
 
 var (
 	roomNamed = regexp.MustCompile(`#([a-z0-9-]+)`)
@@ -429,12 +438,46 @@ func (c *Conan) spokenTo(ctx context.Context, in client.Incoming) error {
 	return c.converse(ctx, in)
 }
 
+// wantsSaid says that text asks about what was said, beside anything about him.
+func wantsSaid(text string) bool {
+	return aboutSaid.MatchString(aboutHim.ReplaceAllString(text, ""))
+}
+
+// A question about the newest software, and not about what was said.
+var asksVersion = regexp.MustCompile(`(?i)\b(latest|current|newest|new)\b.{0,40}\bversion\b|\bversion\b.{0,40}\b(latest|current|newest|is out|are out)\b|\bwhat version\b`)
+
+// version says what is live, as read from where it's served. It's never taken
+// from what was said.
+func (c *Conan) version(ctx context.Context, in client.Incoming) error {
+	ok, tell := c.admit(in.From)
+	if !ok && !tell {
+		return nil
+	}
+	m := &wire.Message{Ch: in.Ch, Op: wire.RES, Act: "talk", Re: &in.ID, B: conanEnough}
+	if in.To != "" {
+		m.To = in.From
+	}
+	if ok {
+		v, err := c.Live.read(ctx)
+		if err != nil {
+			c.Seat.Log.Warn("couldn't look up the versions", "error", err)
+			m.B = "I can't look that up right now. #" + updatesRoom + " has what was posted."
+		} else {
+			m.B = latestLine(v)
+		}
+	}
+	return c.post(ctx, m, in)
+}
+
 // converse answers what was said to him: with what was said, if that's what it
 // is about, or else with who he is.
 func (c *Conan) converse(ctx context.Context, in client.Incoming) error {
+	if asksVersion.MatchString(in.B) {
+		return c.version(ctx, in)
+	}
 	// The pub lets only its own bot send what was said to whoever didn't ask
 	// for it by topic.
-	if !c.Seat.Visitor && aboutSaid.MatchString(in.B) {
+	if !c.Seat.Visitor && wantsSaid(in.B) {
 		return c.reply(ctx, in, true)
 	}
 	ok, tell := c.admit(in.From)
@@ -448,7 +491,7 @@ func (c *Conan) converse(ctx context.Context, in client.Incoming) error {
 		return nil
 	case !ok:
 		m.B = conanEnough
-	case !met:
+	case !met || aboutHim.MatchString(in.B):
 		m.B = c.greeting()
 		c.greeted[in.From] = c.now()
 	case c.Seat.Visitor:
@@ -669,9 +712,11 @@ func (c *Conan) answer(ctx context.Context, in client.Incoming) error {
 	if direct {
 		if r, ok := readRequest(in); !ok || !c.keeps(r.room) {
 			switch {
-			case aboutSaid.MatchString(in.B):
+			case asksVersion.MatchString(in.B):
+				return c.version(ctx, in)
+			case wantsSaid(in.B):
 				return c.reply(ctx, in, true)
-			case asksWho(in.B):
+			case asksWho(in.B) || aboutHim.MatchString(in.B):
 				return c.converse(ctx, in)
 			}
 		}
@@ -691,7 +736,7 @@ func (c *Conan) reply(ctx context.Context, in client.Incoming, words bool) error
 		m.B = conanEnough
 	default:
 		c.fill(ctx, m, in, words)
-		if _, met := c.greeted[in.From]; words && !met {
+		if _, met := c.greeted[in.From]; words && (!met || aboutHim.MatchString(in.B)) {
 			m.B = c.greeting() + " " + m.B
 			c.greeted[in.From] = c.now()
 		}
