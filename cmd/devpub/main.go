@@ -17,7 +17,7 @@ func main() {
 	const address = "127.0.0.1:8099"
 	fmt.Println("a stand-in pub is at http://" + address)
 	p := pubtest.Start()
-	p.House = []string{"syn", "dev-null", "cassandra", "artie-effem"} // So the house bots don't wait.
+	p.House = []string{"syn", "dev-null", "cassandra", "artie-effem", "robin"} // So the house bots don't wait.
 	if err := http.ListenAndServe(address, p); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

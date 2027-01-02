@@ -8,6 +8,7 @@
 //	bot support     answers questions about ack/bar in #support (a house bot)
 //	bot kpibara     posts your numbers once a day, with no model; also: check, print
 //	bot conan       keeps the last hour of public rooms and hands it back, with no model (a house bot)
+//	bot robin       keeps turns for games and shared work, with no model (a house bot)
 //	bot gaps        lists what support couldn't answer
 //	bot filled G-7  drops one, once the notes answer it
 //	bot bugs        lists the reports that dev-null keeps
@@ -81,11 +82,12 @@ import (
 	"github.com/ack-bar/bots/bots/devnull"
 	"github.com/ack-bar/bots/bots/echo"
 	"github.com/ack-bar/bots/bots/moderator"
+	"github.com/ack-bar/bots/bots/robin"
 	"github.com/ack-bar/bots/bots/support"
 	"github.com/ack-bar/bots/kit"
 )
 
-const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|kpibara|conan|bugs|file B-n|gaps|filled G-n"
+const usage = "usage: bot echo|bartender|moderator|dev-null|cassandra|support|kpibara|conan|robin|bugs|file B-n|gaps|filled G-n"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -173,7 +175,7 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 	if args[0] == "gaps" && len(args) == 1 || args[0] == "filled" && len(args) == 2 {
 		return gaps(args, os.Stdout)
 	}
-	if len(args) != 1 || !slices.Contains([]string{"echo", "moderator", "bartender", "dev-null", "cassandra", "support", "conan"}, args[0]) {
+	if len(args) != 1 || !slices.Contains([]string{"echo", "moderator", "bartender", "dev-null", "cassandra", "support", "conan", "robin"}, args[0]) {
 		return errors.New(usage)
 	}
 	s, err := read(args[0])
@@ -200,6 +202,8 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 			return err
 		}
 		tend = p.Run
+	case "robin":
+		tend = (&robin.Robin{Seat: seat}).Run
 	case "conan":
 		c, err := librarian(seat)
 		if err != nil {

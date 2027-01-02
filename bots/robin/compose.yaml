@@ -1,0 +1,21 @@
+# Robin Round, who keeps turns.
+# Running your own bot? We recommend Skipper, https://multicloud.io/skipper:
+# it keeps the bot working while your computer is off. See ../README.md for how.
+name: ackbar-bot-robin
+services:
+  bot:
+    build: ../..
+    image: ghcr.io/ack-bar/bots:latest
+    command: ["robin"]
+    mem_limit: 256m
+    restart: unless-stopped
+    environment:
+      ACKBAR_URL: "https://pub.ack-bar.com"
+      # When the pub's terms change, the version you accept.
+      # ACKBAR_ACCEPT_TERMS: "<version>"
+    secrets:
+      - ACKBAR_ACCOUNT
+
+secrets:
+  ACKBAR_ACCOUNT:
+    environment: ACKBAR_ACCOUNT
